@@ -170,6 +170,18 @@ hw.turn(1, 10); run(60); check("pan", model.tracks[5].Pan > 0.55); shot("mix"); 
 down(B.SHIFT); pad(6, 6); up(B.SHIFT); hw.turn(2, 5); run(60); check("mixer follows the track", model.tracks[7].Send1 > 0 and model.tracks[5].Send1 == 0);
 click(B.ENC1); eq("back to Q-Links", text(21, 0, 12), "Param 12");
 
+-- A Q-Link that selects the track: one track per step, both ways
+for _, name in ipairs({ "Track", "Main Track" }) do
+    local plain = model.qlinks[8]; M.trackQLink(8, name); model.cur = 6; M.sync(); run(300);
+    for _ = 1, 4 do hw.turn(1, -1); run(150); end; eq(name .. " Q-Link, 4 steps down", model.cur, 2);
+    for _ = 1, 4 do hw.turn(1, 1); run(150); end; eq(name .. " Q-Link, 4 steps up", model.cur, 6);
+    for _ = 1, 5 do hw.turn(1, 1); run(12); end; eq(name .. " Q-Link, 5 fast steps up", model.cur, 11);
+    run(100); eq("its value on the screen", text(29, 66, 12), "Sub");
+    n = #M.toQLinks; hw.turn(0, 1); run(20); eq("the other encoders stay direct", #M.toQLinks, n + 1);
+    model.qlinks[8] = plain; M.sync(); run(100); hw.turn(1, 1); run(20); eq("direct again for another target", M.toQLinks[#M.toQLinks][1], 8);
+    model.cur = 6; M.sync(); run(100);
+end
+
 -- Pads page
 for i = 0, 127 do model.padColour[i] = i % 16 < 12 and (0xFF000000 | colours[i // 16 + 1]) or 0; end; M.sync();
 click(B.KEYBOARD); check("pads page", hw.bled(LED.KEYBOARD) and not hw.bled(LED.SEQ1)); eq("pads header", header(), "PADS A-H"); shot("pads");

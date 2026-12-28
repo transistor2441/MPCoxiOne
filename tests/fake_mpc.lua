@@ -60,6 +60,17 @@ local model = { tracks = {}, clips = {}, cur = 0, playing = false, rec = 0, dub 
 M.model = model;
 local gridRows = 33;
 
+-- A Q-Link that selects the track, as seen on a Live III: the knob position is rounded down to a
+-- track and read back from it, so small clockwise turns are lost
+function M.trackQLink(i, name)
+    model.qlinks[i] = setmetatable({ name = name, twist = function(d)
+        local n = #model.tracks;
+        local position = math.max(0, math.min(127, math.ceil(model.cur * 127 / n) + d));
+        model.cur = math.min(n - 1, position * n // 127);
+    end }, { __index = function(_, k) if k == "value" then return model.tracks[model.cur + 1].Name; end end });
+    M.sync();
+end
+
 local function clipAt(c, r) return model.clips[c .. "," .. r]; end
 function M.setClip(c, r, clip) model.clips[c .. "," .. r] = clip; M.sync(); end
 function M.addTrack(name, type_, colour)
@@ -197,7 +208,7 @@ local function build(device)
     local q = {};
     for i = 0, 15 do
         q[i] = strict("qlink", { TargetName = prop("TargetName", function() return model.qlinks[i].name; end),
-            ValueString = prop("ValueString", function() return tostring(model.qlinks[i].value); end), GetPosition = function() return model.qlinks[i].value; end });
+            ValueString = prop("ValueString", function() return tostring(model.qlinks[i].value); end), GetPosition = function() local v = model.qlinks[i].value; return type(v) == "number" and v or math.ceil(model.cur * 127 / #model.tracks); end });
     end
     q.GetNumQLinks = function() return 16; end;
     local virtual = {};
@@ -245,7 +256,8 @@ function M.receive(status, a, b)
         if M.map.scriptCC[k] then oxiOneMpc.HandleMIDICC(ch, a, b);
         elseif M.map.qlink[k] then
             local q, d = model.qlinks[M.map.qlink[k]], b < 64 and b or b - 128;
-            q.value = math.max(0, math.min(127, q.value + d)); M.toQLinks[#M.toQLinks + 1] = { M.map.qlink[k], d };
+            if q.twist then q.twist(d); else q.value = math.max(0, math.min(127, q.value + d)); end
+            M.toQLinks[#M.toQLinks + 1] = { M.map.qlink[k], d };
         else M.unmapped[#M.unmapped + 1] = { status, a, b }; end
     else
         local on = kind == 0x90 and b > 0;

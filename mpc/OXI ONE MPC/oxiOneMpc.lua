@@ -22,7 +22,7 @@ local settings = {
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.0";
+local scriptRevision = "1.1";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -97,6 +97,8 @@ local barCache, transportCache, routeCache = {}, nil, nil;
 local pendingPads, pendingButtons = {}, {};
 local bound = {};                  -- groupe -> liste des proprietes ecoutees
 local mappedQLinks = {};           -- { cc, ... }
+local trackEncoders = {};          -- encodeur -> true : son Q-Link choisit la piste, le script s'en charge
+local trackTargets = {};           -- noms de cibles reconnus comme choix de piste
 
 ----------------------------------------- FUNCTIONS -------------------------------------------
 
@@ -417,6 +419,22 @@ local function qlinkIndex(encoder)
     return 12 - 4 * qlinkBank + encoder;
 end
 
+-- Un Q-Link qui choisit la piste arrondit vers le bas : un cran a droite se perd, un cran a gauche
+-- passe. On le reconnait a son nom, ou a son nom et a sa valeur, qui est le nom de la piste.
+local trackNames = { ["track"] = true, ["current track"] = true, ["selected track"] = true,
+    ["track select"] = true, ["select track"] = true, ["track selection"] = true };
+
+local function selectsTrack(q)
+    local target = q.TargetName.value or "";
+    if trackTargets[target] then return true; end
+    local name, value, track = target:lower(), q.ValueString.value or "", mpc.tracks.currentTrack.Name.value or "";
+    if trackNames[name] or (name:find("track", 1, true) and track ~= "" and value:find(track, 1, true)) then
+        trackTargets[target] = true;
+        return true;
+    end
+    return false;
+end
+
 local mixNames = { "Volume", "Pan", "Send 1", "Send 2" };
 local mixProperties = { "Volume", "Pan", "Send1", "Send2" };
 
@@ -440,6 +458,8 @@ local function setBar(encoder, value)
     end
 end
 
+local late = {};                   -- fonctions definies plus bas
+
 local function paintEncoder(encoder)
     local name, value, bar = "", "", 0;
     if encoderMode == "mix" then
@@ -454,6 +474,7 @@ local function paintEncoder(encoder)
             local q = mpc.controlSurface.qlinks[index];
             name, value = q.TargetName.value, q.ValueString.value;
             if name ~= "" then bar = q.GetPosition(); end
+            if selectsTrack(q) ~= (trackEncoders[encoder] == true) then late.routeEncoders(true); end
         end
     end
     setText(txtName + encoder, name, 12);
@@ -473,7 +494,7 @@ local function routeEncoders(on)
     for _, cc in ipairs(mappedQLinks) do
         qlinks.RemoveInfiniteCCToQLink(chScript, cc);
     end
-    mappedQLinks = {};
+    mappedQLinks, trackEncoders = {}, {};
     for encoder = 0, encoderCount - 1 do
         oxiOneMpc.mappings.script.RemoveCCToScript(chScript, ccEncoder + encoder);
     end
@@ -481,7 +502,10 @@ local function routeEncoders(on)
     local count = mpc.controlSurface.qlinks.GetNumQLinks();
     for encoder = 0, encoderCount - 1 do
         local cc, index = ccEncoder + encoder, qlinkIndex(encoder);
-        if encoderMode == "qlinks" and index < count then
+        if encoderMode == "qlinks" and index < count and selectsTrack(mpc.controlSurface.qlinks[index]) then
+            trackEncoders[encoder] = true;
+            oxiOneMpc.mappings.script.AddCCToScript(chScript, cc);
+        elseif encoderMode == "qlinks" and index < count then
             qlinks.AddInfiniteCCToQLink(chScript, cc, index);
             mappedQLinks[#mappedQLinks + 1] = cc;
         else
@@ -489,6 +513,8 @@ local function routeEncoders(on)
         end
     end
 end
+
+late.routeEncoders = routeEncoders;
 
 local function bindEncoders()
     unbind("encoders");
@@ -1018,6 +1044,7 @@ local function resetState()
     sceneColumn = settings.sceneColumn;
     held, used, queuedMutes, copySource = {}, {}, {}, nil;
     parts, bound, mappedQLinks = {}, {}, {};
+    trackEncoders, trackTargets = {}, {};
     padCache, buttonCache, textCache, barCache = {}, {}, {}, {};
     transportCache, routeCache = nil, nil;
     pendingPads, pendingButtons = {}, {};
@@ -1061,7 +1088,12 @@ function oxiOneMpc.HandleMIDICC(channel, cc, value)
     if not ready or channel ~= chScript then return; end
     if cc == ccHello then
         hello(value);
-    elseif cc >= ccEncoder and cc < ccEncoder + encoderCount and encoderMode == "mix" then
+    elseif cc < ccEncoder or cc >= ccEncoder + encoderCount then
+        return;
+    elseif trackEncoders[cc - ccEncoder] then
+        -- Une piste par cran, sans tenir compte de l'acceleration
+        try("track", value < 64 and mpc.tracks.currentTrack.Next or mpc.tracks.currentTrack.Previous);
+    elseif encoderMode == "mix" then
         try("mix", turnMix, cc - ccEncoder, (value < 64 and value or value - 128) / (held[B.SHIFT] and 4 or 1));
     end
 end
