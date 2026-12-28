@@ -113,6 +113,8 @@ notes déjà présentes s'affichent dans la couleur du pad. La ligne bleutée es
 | Shift + pad | écouter et choisir ce pad de la MPC |
 | Flèches 16 / 64 (gauche, droite) | mesure précédente, suivante. À gauche sur la mesure 1 : recaler |
 | Flèches 48 / 32 (bas, haut) | 8 pads plus bas, plus haut ; avec Shift, 16 |
+| Shift + gauche | la grille suit la mesure jouée (au démarrage) |
+| Shift + droite, ou gauche / droite pendant la lecture | rester sur une mesure |
 | Bouton 2 | relire la grille |
 | Shift + bouton 2 | afficher l'état du script, utile pour signaler un problème |
 
@@ -126,6 +128,8 @@ lui-même pendant la lecture, et une page nouvelle peut couper brièvement un so
 
 - Sur les écrans Mute, Matrix, Step Sequencer et Next Sequence de la MPC, une frappe de pad ferait autre chose :
   l'OXI n'y lit rien, et passe sur Main quand tu écris sur un autre pad. Les autres écrans conviennent.
+- L'OXI met les 16 boutons de steps de la MPC en mode **Lock** (Shift + Next sur la MPC), indispensable pour la
+  lecture. Pour revenir ensuite au mode Follow sur la MPC : Shift + Prev.
 - Pendant un enregistrement, la grille n'est pas relue et seul le pad choisi est modifiable.
 - Coupe **Full Level** sur la MPC, sinon les frappes de lecture pourraient s'entendre.
 - Les steps sont des doubles croches en 4/4.

@@ -230,7 +230,7 @@ do
     local seq = M.seq;
     local function put(p, bar, list) for _, st in ipairs(list) do seq.notes[M.noteKey(p, bar, st)] = true; end end
     local function grid(p, st) return led(st - 1, 7 - (p - 1) % 8); end
-    local function lit(p, st) local c = grid(p, st); return math.max(c[1], c[2]) > 9 or c[3] > 16; end
+    local function lit(p, st) local c = grid(p, st); return c[1] > 9 and c[1] > c[3] + 6 or c[1] > 25; end
     local function rowText(p) local o = {}; for st = 1, 16 do o[st] = lit(p, st) and "x" or "."; end; return table.concat(o); end
     local function title() return text(1, 2, 17, true); end
     local function count() local n = 0; for _ in pairs(seq.notes) do n = n + 1; end; return n; end
@@ -238,7 +238,7 @@ do
     local function play() model.playing = true; seq.position, seq.abs, seq.start = 0, 0, 0; clipState(1, 4); end
     local function stop() model.playing = false; clipState(1, 2); end
     -- the column that shows the playhead on an empty row, or nil
-    local function head(p) for st = 1, 16 do local c = grid(p, st); if c[1] >= 6 and math.abs(c[1] - c[2]) <= 1 and math.abs(c[2] - c[3]) <= 1 then return st; end end end
+    local function head(p) for st = 1, 16 do local c = grid(p, st); if c[1] >= 6 and math.abs(c[1] - c[2]) <= 2 and math.abs(c[2] - c[3]) <= 3 then return st; end end end
     model.mode = "Main Mode"; seq.pad, seq.lane = 3, 3; clipState(2, 2); stop();
     put(1, 0, { 1, 5, 9, 13 }); put(2, 0, { 5, 13 }); put(3, 0, { 1, 3, 5, 7, 9, 11, 13, 15 }); put(8, 0, { 16 }); put(1, 1, { 1, 4, 7 }); put(9, 0, { 2 });
     M.worstTick = 0; click(B.SEQ2); run(4000);
@@ -260,11 +260,15 @@ do
     down(B.SHIFT); pad(0, 6); up(B.SHIFT); check("Shift plays the pad", seq.pad == 2 and seq.heard > 0.5); check("without editing", seq.notes[M.noteKey(2, 0, 1)] == nil); run(500);
     -- playing: the length comes from the green light, and the playhead stays with its bar
     before = seq.presses; seq.cuts = 0; play(); run(9500); eq("the length is learned", title(), "STEPS 1/2 A01-A08");
-    run(6000); local seen, wrong = {}, 0;
+    check("the MPC's step page is locked", not seq.follow and not seq.shift);
+    run(6000); do local good, bad, bars = 0, 0, {}; for _ = 1, 200 do run(40); local at = seq.abs // 240 % 32; if at % 16 > 1 then local b = math.tointeger(at // 16); bars[b] = true; local want = b == 0 and "x...x...x...x" or "x..x..x......"; if title() == "STEPS " .. (b + 1) .. "/2 A01-A08" and rowText(1):sub(1, 13) == want then good = good + 1; else bad = bad + 1; end end end; check("the grid follows the bar that plays", good > 100 and bad == 0 and bars[0] and bars[1], good .. "/" .. bad); end
+    down(B.SHIFT); click(B.RIGHT); up(B.SHIFT); eq("Shift + right stays", toastText(), "Reste sur la mesure"); if title():find("2/2", 1, true) then click(B.LEFT); end; run(500);
+    local seen, wrong = {}, 0;
     for _ = 1, 240 do run(50); local h, at = head(4), seq.abs // 240 % 32; if h then seen[h] = true; if at // 16 ~= 0 and at ~= 16 or math.abs(h - 1 - at % 16) > 1 and at ~= 16 then wrong = wrong + 1; end end end
     local k = 0; for _ in pairs(seen) do k = k + 1; end; check("the playhead runs through bar 1", k >= 15, k); eq("and never while bar 2 plays", wrong, 0);
     before = seq.presses; click(B.RIGHT); run(300); eq("bar 2 from memory while playing", rowText(1), "x..x..x........x"); run(3000); click(B.RIGHT); eq("no bar 3", toastText(), "Fin: 2 mes. Encore ?"); eq("right arrow off", hw.bled(LED.RIGHT or 50), false); click(B.LEFT); run(2000); eq("turning bars presses no pad", seq.presses, before);
     eq("never an audible press while playing", seq.cuts, 0);
+    seq.follow = true; run(45000); check("Follow set by hand is put back to Lock", not seq.follow); eq("and the length is right again", title():sub(8, 9), "/2");
     seq.bars = 3; run(40000); eq("a longer clip is noticed", title(), "STEPS 1/3 A01-A08"); seq.bars = 2; run(40000); eq("a shorter one too", title(), "STEPS 1/2 A01-A08");
     seq.start = seq.abs // 3840 * 3840 + 3840; run(15000); eq("a relaunched clip keeps its length", title(), "STEPS 1/2 A01-A08"); wrong = 0; for _ = 1, 160 do run(50); local h, at = head(4), (seq.abs - seq.start) // 240 % 32; if h and at > 16 then wrong = wrong + 1; end end; eq("and its playhead", wrong, 0);
     clipState(1, 2); run(9000); eq("a stopped clip shows no playhead for long", head(4), nil); clipState(1, 4); stop(); run(500);
@@ -273,20 +277,20 @@ do
         seq.quiet = kind; click(B.SEQ1); oxiOneMpc.OnUnload(); M.sync(); run(100); oxiOneMpc.OnLoad(); M.sync(); run(3000); seq.pad, seq.lane = 3, 3; click(B.SEQ2); run(5000);
         eq(kind .. ": still reads A01", rowText(1), "x...x...x...x..."); eq(kind .. ": A02", rowText(2), "....x.......x..."); eq(kind .. ": A08", rowText(8), "...............x"); check(kind .. ": audible press", seq.heard == 0.01, seq.heard);
         play(); seq.cuts = 0; run(20000); eq(kind .. ": nothing is cut unasked", seq.cuts, 0); eq(kind .. ": length", title(), "STEPS 1/2 A01-A08"); click(B.RIGHT); run(5000); eq(kind .. ": bar 2", rowText(1), "x..x..x........x"); check(kind .. ": one press a pad", seq.cuts <= 8, seq.cuts);
-        before = seq.cuts; click(B.LEFT); run(2000); click(B.RIGHT); run(2000); click(B.LEFT); run(1000); eq(kind .. ": then none", seq.cuts, before); stop(); run(3000);
+        before = seq.cuts; click(B.LEFT); run(2000); click(B.RIGHT); run(2000); click(B.LEFT); run(1000); eq(kind .. ": then none", seq.cuts, before); stop(); down(B.SHIFT); click(B.LEFT); up(B.SHIFT); click(B.SEQ2); run(5000); play(); seq.cuts = 0; run(30000); check(kind .. ": following costs one press a pad", seq.cuts <= 9, seq.cuts); down(B.SHIFT); click(B.RIGHT); up(B.SHIFT); stop(); run(3000);
     end
     seq.quiet = "works"; click(B.SEQ1); oxiOneMpc.OnUnload(); M.sync(); run(100); oxiOneMpc.OnLoad(); M.sync(); run(3000); seq.pad, seq.lane = 3, 3; click(B.SEQ2); run(5000);
     -- as played: a one bar clip made from the OXI, then made longer on the MPC, on its clip screen
-    local function fresh(playing) stop(); click(B.SEQ1); for key in pairs(seq.notes) do if key:sub(1, 4) == "0:4:" then seq.notes[key] = nil; end end; seq.bars = 1; seq.selected = { 0, 4 }; clipState(4, playing and 4 or 2); model.playing = playing; seq.position, seq.abs, seq.start = 0, 0, 0; M.sync(); model.mode = "Main Mode"; click(B.SEQ2); run(3000); end
+    local function fresh(playing) seq.follow = true; stop(); click(B.SEQ1); for key in pairs(seq.notes) do if key:sub(1, 4) == "0:4:" then seq.notes[key] = nil; end end; seq.bars = 1; seq.selected = { 0, 4 }; clipState(4, playing and 4 or 2); model.playing = playing; seq.position, seq.abs, seq.start = 0, 0, 0; M.sync(); model.mode = "Main Mode"; click(B.SEQ2); run(3000); end
     for _, playing in ipairs({ false, true }) do
         local at = playing and "playing: " or "stopped: ";
         fresh(playing); pad(0, 6); run(600); pad(4, 5); run(600); check(at .. "writes at once", seq.notes[M.noteKey(2, 0, 1)] and seq.notes[M.noteKey(3, 0, 5)]); run(10000); if not playing then click(B.RIGHT); run(6000); eq(at .. "one bar", title(), "STEPS 1/? A01-A08"); end;
-        if playing then eq(at .. "one bar", title(), "STEPS 1/1 A01-A08"); end
+        if playing then eq(at .. "one bar", title(), "STEPS 1/1 A01-A08"); down(B.SHIFT); click(B.LEFT); up(B.SHIFT); eq("Shift + left follows", toastText(), "Suit la lecture"); end
         model.mode = "Clip Editor"; M.sync(); run(1000); seq.bars = 2; run(playing and 20000 or 3000);
-        pad(8, 4); run(900); check(at .. "writes on another pad", seq.notes[M.noteKey(4, 0, 9)]); 
+        pad(8, 4); run(900); check(at .. "writes on another pad", seq.notes[M.noteKey(4, 0, 9)] or playing and seq.notes[M.noteKey(4, 1, 9)]); 
         if playing then
             eq(at .. "two bars", title(), "STEPS 1/2 A01-A08");
-            local hits, late = 0, 0; for _ = 1, 160 do run(50); local h = head(8); if h then hits = hits + 1; if (seq.abs - seq.start) // 240 % 32 > 16 then late = late + 1; end end end; check(at .. "the playhead shows", hits > 60, hits); eq(at .. "only on its bar", late, 0);
+            down(B.SHIFT); click(B.RIGHT); up(B.SHIFT); if title():find("2/2", 1, true) then click(B.LEFT); end; run(500); local hits, late = 0, 0; for _ = 1, 160 do run(50); local h = head(8); if h then hits = hits + 1; if (seq.abs - seq.start) // 240 % 32 > 16 then late = late + 1; end end end; check(at .. "the playhead shows", hits > 60, hits); eq(at .. "only on its bar", late, 0);
         end
         click(B.RIGHT); run(4500); eq(at .. "goes to bar 2", title(), playing and "STEPS 2/2 A01-A08" or "STEPS 2/? A01-A08");
         pad(2, 3); run(900); check(at .. "writes in bar 2", seq.notes[M.noteKey(5, 1, 3)]);

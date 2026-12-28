@@ -28,7 +28,7 @@ local settings = {
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.8";
+local scriptRevision = "1.9";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -427,6 +427,7 @@ local steps = {
     pressesHome = 16,      -- Prev jusqu'a la mesure 1, a coup sur
     settleLane = 100, settleTap = 50, settleBar = 80, settleHome = 500,       -- ms
     group = 4,             -- mesures lues d'avance ensemble
+    following = true,      -- pendant la lecture, afficher la mesure jouee
     maxBars = 64, barPulses = 3840, stepPulses = 240,
     readsPerTick = 6, greenTries = 24,
 };
@@ -501,10 +502,10 @@ function steps.paintCell(pad, step)
         colour = playing and white or colourOf(argb, 0.9);
     elseif state == "?" then
         colour = unsure;
+    elseif playing then
+        colour = { 80, 80, 80 };
     elseif state == nil then
         colour = off;
-    elseif playing then
-        colour = { 60, 60, 60 };
     elseif pad == steps.lane then
         colour = step % 4 == 1 and laneBeat or laneStep;
     else
@@ -589,10 +590,29 @@ function steps.read(pad, bar, step)
     return true;
 end
 
+-- Les 16 boutons de la MPC ont deux modes : Follow (Shift + Prev), ou ils changent de mesure avec la
+-- lecture, et Lock (Shift + Next), ou ils restent en place. Tout ce qui suit demande Lock.
+function steps.lock()
+    local surface = mpc.controlSurface;
+    try("shift", surface.shift.Hold);
+    try("lock", surface.stepSeqNext.Press);
+    try("shift", surface.shift.Release);
+end
+
+-- La grille suit-elle la lecture en ce moment ?
+function steps.tracking()
+    return steps.following and steps.rolling and steps.clip().bars ~= nil;
+end
+
 -- Les mesures utiles : celle affichee, et ses voisines quand la longueur du clip est connue
 function steps.wanted()
     local bars = steps.clip().bars;
     if bars == nil then return { steps.bar }; end
+    if steps.tracking() and bars <= 16 then
+        local all = {};
+        for bar = 0, bars - 1 do all[#all + 1] = bar; end
+        return all;
+    end
     local list, from = {}, steps.bar // steps.group * steps.group;
     for bar = from, math.min(from + steps.group, bars) - 1 do list[#list + 1] = bar; end
     return list;
@@ -730,7 +750,7 @@ function steps.runJob()
         -- Rendre le pad d'origine, sauf si cela risque de couper un son, et la mesure affichee
         if steps.home ~= nil and steps.free() then steps.ensureLane(steps.home, steps.settleLane); end
         steps.home = nil;
-        if not steps.ensureBar(steps.bar) then return true; end
+        if not steps.tracking() and not steps.ensureBar(steps.bar) then return true; end
         table.remove(steps.jobs, 1);
         steps.checkEnd();
         return true;
@@ -904,6 +924,7 @@ function steps.reset(key, fresh)
     steps.jobs, steps.check, steps.home, steps.blocked, steps.forceUntil = {}, nil, nil, nil, nil;
     steps.bar = 0;
     steps.warned = false;
+    steps.lock();
     steps.goHome();
     steps.scan();
     steps.refresh();
@@ -925,10 +946,19 @@ function steps.follow()
         steps.paintLane(before);
         steps.paintLane(hit);
         mark("header", late.paintHeader);
-        if steps.shown(hit) then steps.jobs = { { kind = "read", pad = hit, bars = { steps.bar } } }; end
+        if steps.shown(hit) then steps.jobs = { { kind = "read", pad = hit, bars = { steps.tracking() and steps.mpcBar or steps.bar } } }; end
         return;
     end
-    if not steps.free() then return; end
+    if not steps.free() then
+        -- Pour suivre la lecture, il faut avoir lu tout le clip : une seule frappe par pad, une seule fois
+        local clip = steps.clip();
+        if steps.tracking() and clip.fetched ~= steps.first and not steps.recording() and steps.safeScreen()
+            and steps.anyMissing() then
+            clip.fetched = steps.first;
+            steps.scan();
+        end
+        return;
+    end
     -- Au calme : relire ce qui a change ailleurs, et lire d'avance ce qui manque
     if steps.ticks % 48 == 0 then
         local clip, size = steps.clip(), steps.size();
@@ -1001,10 +1031,18 @@ function steps.observe(step, lit, pos)
             clip.bars, clip.guess, clip.exists, clip.rows = nil, nil, 0, {};
             clip.lost = clip.misfits >= 6;
             steps.bar = 0;
+            steps.lock();
             steps.goHome();
             steps.scan();
             steps.refresh();
         end
+    elseif clip.bars == nil and count == 1 and shortest == 1 and not clip.relocked then
+        -- Verte a chaque mesure : clip d'une mesure, ou boutons repasses en Follow. Verifier.
+        clip.relocked = true;
+        clip.phase, clip.pass, clip.seen = nil, nil, {};
+        steps.lock();
+        steps.goHome();
+        steps.jobs[#steps.jobs + 1] = { kind = "back" };
     elseif clip.bars == nil and count == 1 then
         clip.bars, clip.guess = shortest, nil;
         if steps.bar >= shortest then
@@ -1041,6 +1079,11 @@ function steps.playhead()
         end
         steps.rolling = true;
         local bar, step = steps.heard(steps.position());
+        if bar ~= nil and bar ~= steps.bar and steps.tracking() and steps.clip().phase ~= nil then
+            steps.bar, steps.playColumn = bar, step;
+            steps.refresh();
+            return;
+        end
         if bar == steps.bar then column = step; end
     else
         steps.rolling = false;
@@ -1086,7 +1129,7 @@ function steps.tick()
     end
     if steps.runJob() then return; end
     -- Au repos : relire le pad choisi, un step a la fois, et suivre la lumiere verte
-    if steps.ticks % 4 ~= 0 or steps.mpcBar ~= steps.bar then return; end
+    if steps.ticks % 4 ~= 0 then return; end
     local clip = steps.clip();
     local step;
     if steps.rolling and (clip.bars == nil or clip.phase == nil or steps.ticks % 8 == 0) then
@@ -1103,7 +1146,7 @@ function steps.tick()
     local known = steps.lane ~= nil and steps.shown(steps.lane);
     local pos = steps.rolling and steps.position() or nil;
     local dark;
-    if known then dark = steps.read(steps.lane, steps.bar, step); else dark = steps.light(step) ~= nil; end
+    if known then dark = steps.read(steps.lane, steps.mpcBar, step); else dark = steps.light(step) ~= nil; end
     if not dark and step == steps.cursor then steps.cursor = steps.cursor - 1; end     -- verte : y revenir
     if pos ~= nil and (not dark or step == under) then steps.observe(step, not dark, pos); end
 end
@@ -1178,6 +1221,15 @@ end
 
 function steps.move(direction)
     if direction == "LEFT" or direction == "RIGHT" then
+        if held[B.SHIFT] then                      -- comme Shift + Prev / Next sur la MPC
+            steps.following = direction == "LEFT";
+            toast(steps.following and "Suit la lecture" or "Reste sur la mesure");
+            return;
+        end
+        if steps.tracking() then
+            steps.following = false;
+            toast("Reste sur la mesure");
+        end
         if direction == "LEFT" and steps.bar == 0 then
             steps.reset(steps.key);                -- recaler sur la mesure 1
             return;
@@ -1215,7 +1267,8 @@ end
 -- Shift + bouton 2 : ce que le script croit, pour comprendre un probleme
 function steps.report()
     local clip = steps.clip();
-    toast(string.format("%s%d r%d %s %s/%s %s", steps.quiet == nil and "?" or steps.quiet and "o" or "n", #steps.jobs,
+    toast(string.format("%s%s%d r%d %s %s/%s %s", steps.quiet == nil and "?" or steps.quiet and "o" or "n",
+        steps.following and "s" or "f", #steps.jobs,
         steps.recording() and 1 or 0, steps.lane and steps.padName(steps.lane) or "-", steps.bar + 1,
         clip.bars or clip.guess and "~" .. clip.guess or "?", tostring(mpc.engineMode.CurrentMode.value)));
 end

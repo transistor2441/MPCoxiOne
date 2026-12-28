@@ -88,7 +88,7 @@ local function clipState(c, r)
 end
 
 -- The MPC's step buttons: the last hit pad, one bar; the lights follow after 90 ms, each call costs 3 ms
-local seq = { pad = 1, bar = 0, notes = {}, changed = -1000, shown = {}, calls = 0, selected = { 0, 1 }, bars = 2, position = 0, lane = 1, abs = 0, start = 0, quiet = "works", presses = 0, cuts = 0, odd = -1000, size = true };
+local seq = { pad = 1, bar = 0, notes = {}, changed = -1000, shown = {}, calls = 0, selected = { 0, 1 }, bars = 2, position = 0, lane = 1, abs = 0, start = 0, quiet = "works", presses = 0, cuts = 0, odd = -1000, size = true, follow = true, shift = false };
 M.seq = seq;
 local function noteKey(pad, bar, step) return seq.selected[1] .. ":" .. seq.selected[2] .. ":" .. pad .. ":" .. bar .. ":" .. step; end
 M.noteKey = noteKey;
@@ -114,6 +114,7 @@ local function hit(p, v)
     seq.pad, seq.lane, seq.heard = p, p, v; touchSeq();
 end
 local function turn(by)
+    if seq.shift then seq.follow = by < 0; return; end
     local bar = seq.bar + by;
     if bar < 0 or bar >= seq.bars then seq.odd = M.now or 0; else seq.bar = bar; touchSeq(); end
 end
@@ -279,7 +280,7 @@ local function build(device)
                 assert(c >= 0 and c < #model.tracks, "no track"); model.arrange[c] = true;
                 for r = 1, gridRows - 1 do local k = clipAt(c, r); if k and k.state >= 3 then k.state = 2; end end
             end), InsertRowAndCapture = call("InsertRowAndCapture") }),
-        controlSurface = strict("controlSurface", { qlinks = q, tapTempo = strict("tapTempo", { Press = call("tapTempo.Press") }), stepSeqNext = strict("stepSeqNext", { Press = slow(function() turn(1); end) }),
+        controlSurface = strict("controlSurface", { shift = strict("shift", { Hold = function() seq.shift = true; end, Release = function() seq.shift = false; end }), qlinks = q, tapTempo = strict("tapTempo", { Press = call("tapTempo.Press") }), stepSeqNext = strict("stepSeqNext", { Press = slow(function() turn(1); end) }),
             stepSeqPrev = strict("stepSeqPrev", { Press = slow(function() turn(-1); end) }),
             stepSequencer = strict("stepSequencer", {
                 Tap = slow(function(i) assert(i >= 1 and i <= 16); if not clipAt(seq.selected[1], seq.selected[2]) then return; end; local k = noteKey(seq.lane, seq.bar, i); seq.notes[k] = not seq.notes[k] or nil; touchSeq(); end),
@@ -327,6 +328,10 @@ end
 
 function M.tick()
     M.now = M.now + 1;
+    if seq.follow and sounding() then
+        local at = math.tointeger((seq.abs - seq.start) // 3840 % seq.bars);
+        if at ~= seq.bar then seq.bar = at; touchSeq(); end
+    end
     latch();
     if model.playing then seq.position = (seq.position + 1.92) % 15360; seq.abs = seq.abs + 1.92; end
     if M.interval and M.now >= M.due then M.due = M.now + M.interval; local before = seq.calls; oxiOneMpc.HandleTimer(); M.sync(); M.worstTick = math.max(M.worstTick or 0, seq.calls - before); end
