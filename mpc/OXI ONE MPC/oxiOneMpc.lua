@@ -13,7 +13,8 @@ local settings = {
     buttonLevel = 1,          -- luminosite des boutons, 0 a 7
     contrast = 127,           -- luminosite de l'ecran, 0 a 127
     acceleration = 2,         -- encodeurs : 0 = aucune, 3 = forte
-    sceneColumn = false,      -- true : la 16e colonne lance les scenes des le demarrage
+    launchView = true,        -- vue au demarrage : true = arrangement en haut et scenes a droite,
+                              -- false = 16 pistes x 6 clips. Arranger passe de l'une a l'autre
     selectOnLaunch = false,   -- true : lancer un clip selectionne aussi sa piste
     padVelocity = 100,        -- page Pads : velocite (Shift tenu = 127)
     showWindow = false,       -- true : cadre "OXI" sur l'ecran de la MPC. MPC 3.11.0 plante alors si le
@@ -24,7 +25,7 @@ local settings = {
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.2";
+local scriptRevision = "1.3";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -86,7 +87,7 @@ local ready, timerRunning = false, false;
 local page = "clips";              -- "clips" ou "pads"
 local encoderMode = "qlinks";      -- "qlinks" ou "mix"
 local qlinkBank = 0;
-local sceneColumn = false;
+local launchView = settings.launchView;   -- garde quand l'OXI est rebranche
 local held = {};                   -- bouton -> true
 local used = {};                   -- bouton tenu qui a deja servi avec un pad
 local copyMode, pasteMode = "copy", "paste";
@@ -225,7 +226,16 @@ local function trackCount()
 end
 
 local function gridColumns()
-    return sceneColumn and columns - 1 or columns;
+    return launchView and columns - 1 or columns;
+end
+
+-- Vue Lancement : la ligne du haut est l'arrangement, les clips commencent une ligne plus bas
+local function clipTop()
+    return launchView and 1 or 0;
+end
+
+local function visibleRows()
+    return clipRows - clipTop();
 end
 
 local function trackIndexAt(column)
@@ -281,7 +291,7 @@ local function paintClip(column, row)
     if page ~= "clips" or column >= gridColumns() then return; end
     local clip = aperture.clipProperties[column][row];
     if clip.IsArrangement.value then
-        setPad(column, row, off);
+        setPad(column, row + clipTop(), off);
         return;
     end
     local colour, mode = slotLook(clip, 0.45);
@@ -289,22 +299,42 @@ local function paintClip(column, row)
         and copySource.row == aperture.OriginY.value + row then
         colour, mode = white, blink;
     end
-    setPad(column, row, colour, mode);
+    setPad(column, row + clipTop(), colour, mode);
 end
 
 local function paintScene(row)
-    if page ~= "clips" or not sceneColumn then return; end
+    if page ~= "clips" or not launchView then return; end
     local scene = aperture.sceneProperties[row];
     if scene.IsArrangement.value then
-        setPad(columns - 1, row, off);
+        setPad(columns - 1, row + clipTop(), off);
         return;
     end
-    local colour, mode = slotLook(scene, 0.45);
-    if colour == off then colour = { 8, 8, 8 }; end
+    local colour, mode = slotLook(scene, 0.7);
+    if colour == off then colour = grey; end
     if copySource ~= nil and not copySource.clip and copySource.row == aperture.OriginY.value + row then
         colour, mode = white, blink;
     end
-    setPad(columns - 1, row, colour, mode);
+    setPad(columns - 1, row + clipTop(), colour, mode);
+end
+
+-- Ligne Arrangement. Aucune propriete ne donne son etat : ClipIsPlaying sur la ligne 0 de la
+-- matrice est lu quand l'etat de la piste change.
+local arrangeDim = { 48, 48, 48 };
+
+local function paintArrange(column)
+    if page ~= "clips" or not launchView then return; end
+    if column >= gridColumns() then
+        setPad(column, 0, white);              -- toutes les pistes
+        return;
+    end
+    local track, index = trackAt(column);
+    if track == nil then
+        setPad(column, 0, off);
+    elseif truthy(try("arrangement", mpc.clipMatrix.ClipIsPlaying, index, 0)) then
+        setPad(column, 0, colourOf(track.Colour.value, 1), pulse);
+    else
+        setPad(column, 0, arrangeDim);
+    end
 end
 
 -- Les deux lignes du bas changent de role avec Mute et Shift tenus
@@ -368,7 +398,8 @@ local function paintHeader()
         setText(txtHeader, mpc.engineMode.CurrentMode.value == modePadMute and "PADS: MUTES" or "PADS A-H", 16);
     else
         local x, y = aperture.OriginX.value, aperture.OriginY.value;
-        setText(txtHeader, string.format("P%d-%d L%d-%d", x + 1, x + gridColumns(), y, y + clipRows - 1), 16);
+        setText(txtHeader, string.format(launchView and "P%d-%d A L%d-%d" or "P%d-%d L%d-%d",
+            x + 1, x + gridColumns(), y, y + visibleRows() - 1), 16);
     end
     setText(txtInfo, mpc.tracks.currentTrack.Name.value, 21);
     setText(txtTag, encoderMode == "mix" and "MIX" or "Q" .. (qlinkBank + 1), 3);
@@ -394,7 +425,7 @@ local function paintButtons()
     setButton(L.SEQ1, clips);
     setButton(L.SEQ1_SEL, clips);
     setButton(L.KEYBOARD, not clips);
-    setButton(L.ARRANGER, clips and sceneColumn);
+    setButton(L.ARRANGER, clips and launchView);
     setButton(L.MOD, encoderMode == "mix");
     setButton(L.SHIFT, held[B.SHIFT] == true);
     setButton(L.MUTE, held[B.MUTE] == true or (not clips and mpc.engineMode.CurrentMode.value == modePadMute));
@@ -559,10 +590,11 @@ local function paintGrid()
         return;
     end
     for column = 0, columns - 1 do
-        for row = 0, clipRows - 1 do paintClip(column, row); end
+        for row = 0, visibleRows() - 1 do paintClip(column, row); end
+        paintArrange(column);
         paintTrack(column);
     end
-    for row = 0, clipRows - 1 do paintScene(row); end
+    for row = 0, visibleRows() - 1 do paintScene(row); end
 end
 
 local function paintTracks()
@@ -606,17 +638,20 @@ local function bindGrid()
         end
     else
         for column = 0, gridColumns() - 1 do
-            for row = 0, clipRows - 1 do
+            for row = 0, visibleRows() - 1 do
                 local clip = aperture.clipProperties[column][row];
                 local key, fn = "clip" .. column .. "," .. row, function() paintClip(column, row); end;
                 bind("grid", clip.State, key, fn);
                 bind("grid", clip.Colour, key, fn);
                 bind("grid", clip.Selected, key, fn);
             end
-            bind("grid", aperture.trackProperties[column].State, "track" .. column, function() paintTrack(column); end);
+            bind("grid", aperture.trackProperties[column].State, "playing" .. column, function()
+                paintTrack(column);
+                paintArrange(column);
+            end);
         end
-        if sceneColumn then
-            for row = 0, clipRows - 1 do
+        if launchView then
+            for row = 0, visibleRows() - 1 do
                 local scene = aperture.sceneProperties[row];
                 local key, fn = "scene" .. row, function() paintScene(row); end;
                 bind("grid", scene.State, key, fn);
@@ -801,6 +836,26 @@ local function scenePad(row)
     end
 end
 
+-- Ligne du haut : rendre la main a l'arrangement, pour une piste ou pour toutes
+local function arrangePad(column)
+    if column >= gridColumns() then
+        for index = 0, trackCount() - 1 do mpc.clipMatrix.TriggerArrangeTrack(index); end
+        toast("Arrangement: tout");
+    else
+        local track, index = trackAt(column);
+        if track == nil then return; end
+        if held[B.SHIFT] then
+            aperture.SelectTrack(column);
+        else
+            mpc.clipMatrix.TriggerArrangeTrack(index);
+            toast("Arrangement: " .. track.Name.value);
+        end
+    end
+    mark("arrange", function()
+        for c = 0, columns - 1 do paintArrange(c); end
+    end);
+end
+
 local function stopAll()
     mpc.clipMatrix.StopAllClips();
     toast("Tous les clips: stop");
@@ -861,7 +916,7 @@ local function moveWindow(direction)
         return;
     end
     local vertical = direction == "UP" or direction == "DOWN";
-    local steps = not held[B.SHIFT] and 1 or vertical and clipRows or gridColumns();
+    local steps = not held[B.SHIFT] and 1 or vertical and visibleRows() or gridColumns();
     for _ = 1, steps do
         if direction == "LEFT" and truthy(aperture.CanMoveLeft.value) then
             aperture.MoveLeft(1);
@@ -891,12 +946,13 @@ local function setPage(newPage)
     bindGrid();
 end
 
-local function toggleSceneColumn()
+local function toggleLaunchView()
     if page ~= "clips" then return; end
-    sceneColumn = not sceneColumn;
+    launchView = not launchView;
     aperture.SetColumns(gridColumns());
+    aperture.SetRows(visibleRows());
     bindGrid();
-    toast(sceneColumn and "Colonne 16: scenes" or "16 pistes");
+    toast(launchView and "Arrangement et scenes" or "16 pistes x 6 clips");
 end
 
 local function setEncoders(mode, bank)
@@ -951,7 +1007,7 @@ local pressed = {
     [B.SEQ3] = function() toast("Effets: etape 2"); end,
     [B.SEQ4] = function() toast("Generatif: etape 3"); end,
     [B.KEYBOARD] = function() setPage(page == "pads" and "clips" or "pads"); end,
-    [B.ARRANGER] = toggleSceneColumn,
+    [B.ARRANGER] = toggleLaunchView,
     [B.MOD] = function() setEncoders(encoderMode == "mix" and "qlinks" or "mix", qlinkBank); end,
     [B.ENC1] = function() setEncoders("qlinks", 0); end,
     [B.ENC2] = function() setEncoders("qlinks", 1); end,
@@ -1024,7 +1080,7 @@ local function setUp()
     aperture.SetFollowsTUIActiveMatrix(false);
     aperture.ActiveMatrix.value = "Normal";
     aperture.SetColumns(gridColumns());
-    aperture.SetRows(clipRows);
+    aperture.SetRows(visibleRows());
     aperture.SetMinY(1);
     if aperture.OriginY.value < 1 then aperture.MoveToRow(1); end
     if settings.showWindow then
@@ -1045,7 +1101,6 @@ local function resetState()
     aperture = oxiOneMpc.clipMatrixAperture;
     ready, timerRunning = false, false;
     page, encoderMode, qlinkBank = "clips", "qlinks", 0;
-    sceneColumn = settings.sceneColumn;
     held, used, queuedMutes, copySource = {}, {}, {}, nil;
     parts, bound, mappedQLinks = {}, {}, {};
     trackEncoders, trackTargets = {}, {};
@@ -1073,10 +1128,12 @@ function oxiOneMpc.HandleMIDINoteOn(channel, note, velocity)
         local column, row = note % columns, note // columns;
         if row >= muteRow then
             try("track pad", trackPad, column, row);
+        elseif row < clipTop() then
+            try("arrangement pad", arrangePad, column);
         elseif column >= gridColumns() then
-            try("scene pad", scenePad, row);
+            try("scene pad", scenePad, row - clipTop());
         else
-            try("clip pad", clipPad, column, row);
+            try("clip pad", clipPad, column, row - clipTop());
         end
     end
 end

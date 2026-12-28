@@ -5,8 +5,8 @@ mutes, transport, Q-Links, mixer et les 128 pads, avec les couleurs et les noms 
 
 ![Pages affichées par l'OXI ONE, rendues par la simulation](docs/apercu.png)
 
-> **Version 1.0, en cours d'essai.** Le firmware et le script ont été testés ensemble en simulation, pas
-> encore validés sur le matériel. Projet personnel, sans lien avec OXI Instruments ni Akai Professional.
+> **En cours d'essai** sur une MPC Live III (MPC OS 3.11.0) : clips, retour des couleurs et choix de piste
+> fonctionnent, le reste est en cours de vérification. Projet personnel, sans lien avec OXI Instruments ni Akai Professional.
 
 Le projet a deux moitiés, à installer ensemble :
 
@@ -75,9 +75,14 @@ toujours, même si un firmware est défectueux.
 
 ### Page Clips (bouton 1)
 
+Au démarrage, la vue **Lancement** montre l'arrangement en haut, les scènes à droite et 15 pistes × 5 clips.
+**Arranger** passe à la vue **Clips** (16 pistes × 6 clips) et revient.
+
 | Geste | Effet |
 |---|---|
-| Pad, lignes 1 à 6 | lancer le clip |
+| Pad blanc, ligne 1 (vue Lancement) | rendre la piste à l'arrangement ; dernier pad : toutes les pistes |
+| Pad, colonne 16 (vue Lancement) | lancer la scène ; ligne 7 : tout démuter ; ligne 8 : tout arrêter |
+| Pad, autres lignes au-dessus des mutes | lancer le clip |
 | Pad, ligne 7 | mute de la piste (sombre = mutée) |
 | Pad, ligne 8 | arrêter les clips de la piste |
 | Shift + clip | sélectionner ; sur un emplacement vide, créer un clip |
@@ -89,7 +94,6 @@ toujours, même si un firmware est défectueux.
 | Shift + Copy + clip | dupliquer dans le prochain emplacement libre dessous |
 | Shift + Paste + clip | effacer (Undo pour revenir) |
 | Flèches 16 32 48 64 | déplacer la fenêtre ; avec Shift, d'une page |
-| Arranger | 16e colonne : scènes, tout démuter, tout arrêter |
 | Shift + scène | capturer les clips en cours dans une nouvelle scène |
 
 ### Page Pads (Keyboard)
@@ -124,7 +128,7 @@ Back = écran Matrix ou Main, Shift + Back = réglages de l'OXI.
 ## Personnaliser
 
 Les premiers réglages de `oxiOneMpc.lua` se changent sans toucher au firmware : luminosité, accélération,
-colonne de scènes, vélocité. Redémarre ensuite la MPC pour recharger le script.
+vue de démarrage, vélocité. Redémarre ensuite la MPC pour recharger le script.
 
 ## Compiler et tester
 
@@ -139,7 +143,7 @@ tests/run.sh $PWD/OXI-ONE-MK1-SDK      # gcc, pkg-config et liblua5.4-dev
 
 ## Suite prévue
 
-- [x] Étape 1 : clips, scènes, mutes, transport, Q-Links, mixer, pads
+- [x] Étape 1 : clips, arrangement, scènes, mutes, transport, Q-Links, mixer, pads
 - [ ] Étape 2 : step sequencer et effets aux pads
 - [ ] Étape 3 : moteur génératif qui tourne pendant le contrôle de la MPC
 

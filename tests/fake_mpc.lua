@@ -56,7 +56,7 @@ end
 
 -- The model ------------------------------------------------------------------------------------
 local model = { tracks = {}, clips = {}, cur = 0, playing = false, rec = 0, dub = 0, bpm = 120.0, mode = "Main Mode",
-    popup = "No Popup", ox = 0, oy = 0, cols = 8, rows = 8, minY = 0, selected = nil, qlinks = {}, padColour = {}, bank = 0 };
+    popup = "No Popup", ox = 0, oy = 1, cols = 8, rows = 8, minY = 0, arrange = {}, selected = nil, qlinks = {}, padColour = {}, bank = 0 };
 M.model = model;
 local gridRows = 33;
 
@@ -90,7 +90,7 @@ end
 local tap = {};
 local ap = {};
 local function moveX(d) model.ox = math.max(0, math.min(128 - model.cols, model.ox + d)); end
-local function moveY(d) model.oy = math.max(model.minY, math.min(gridRows - model.rows, model.oy + d)); end
+local function moveY(d) model.oy = math.max(1, model.minY, math.min(gridRows - model.rows, model.oy + d)); end
 
 local function build(device)
     local function indexed(name, n, make)
@@ -145,7 +145,7 @@ local function build(device)
             Name = prop("tp.Name", function() return t() and t().Name or ""; end),
             Selected = prop("tp.Selected", function() return model.cur == model.ox + c; end),
             State = prop("tp.State", function()
-                local s = t() and 1 or 0;
+                local s = t() and (model.arrange[model.ox + c] and 4 or 1) or 0;
                 for r = 1, gridRows - 1 do local k = clipAt(model.ox + c, r); if k and k.state >= 3 then s = k.state; end end
                 return s;
             end) });
@@ -154,7 +154,7 @@ local function build(device)
     local function trigger(c, r)
         if clipState(c, r) >= 2 then
             for row = 1, gridRows - 1 do local k = clipAt(c, row); if k and k.state == 4 and row ~= r then k.state = 5; end end
-            clipAt(c, r).state = 3;
+            clipAt(c, r).state = 3; model.arrange[c] = nil;
         end
     end
     -- What the MPC does at the next launch point
@@ -176,7 +176,7 @@ local function build(device)
         ActiveMatrix = prop("ActiveMatrix", function() return "Normal"; end, function(v) assert(v == "Normal"); end),
         SetFollowsTUI = call("SetFollowsTUI"), SetFollowsTUIActiveMatrix = call("SetFollowsTUIActiveMatrix"),
         SetColumns = call("SetColumns", function(n) assert(n <= 16); model.cols = n; end), SetRows = call("SetRows", function(n) model.rows = n; end),
-        SetMinY = call("SetMinY", function(n) model.minY = n; end), MoveToRow = call("MoveToRow", function(n) model.oy = n; end),
+        SetMinY = call("SetMinY", function(n) model.minY = n; end), MoveToRow = call("MoveToRow", function(n) model.oy = math.max(1, n); end),
         SetLabel = call("SetLabel"), Show = call("Show"), Hide = call("Hide"),
         MoveLeft = call("MoveLeft", function(n) moveX(-n); end), MoveRight = call("MoveRight", function(n) moveX(n); end),
         MoveUp = call("MoveUp", function(n) moveY(-n); end), MoveDown = call("MoveDown", function(n) moveY(n); end),
@@ -236,7 +236,11 @@ local function build(device)
             HasClip = function(c, r) return r == 0 or clipAt(c, r) ~= nil; end, GetRows = function() return gridRows; end,
             DeleteClip = call("DeleteClip", function(c, r) model.clips[c .. "," .. r] = nil; end),
             CopyClip = call("CopyClip", function(a, b, c, d) local k = assert(clipAt(a, b)); model.clips[c .. "," .. d] = { state = 2, colour = k.colour, name = k.name }; end),
-            CopyRow = call("CopyRow"), InsertRowAndCapture = call("InsertRowAndCapture") }),
+            CopyRow = call("CopyRow"), ClipIsPlaying = function(c, r) if r == 0 then return model.arrange[c] == true; end; local k = clipAt(c, r); return k ~= nil and k.state == 4; end,
+            TriggerArrangeTrack = call("TriggerArrangeTrack", function(c)
+                assert(c >= 0 and c < #model.tracks, "no track"); model.arrange[c] = true;
+                for r = 1, gridRows - 1 do local k = clipAt(c, r); if k and k.state >= 3 then k.state = 2; end end
+            end), InsertRowAndCapture = call("InsertRowAndCapture") }),
         controlSurface = strict("controlSurface", { qlinks = q, tapTempo = strict("tapTempo", { Press = call("tapTempo.Press") }), pads = strict("pads", { virtual = virtual }) }),
     });
 end

@@ -90,7 +90,8 @@ hw.usb(false); run(50);
 -- MPC start: the project is not there yet when the script loads
 M.load(dir .. "../mpc/OXI ONE MPC/oxiOneMpc.lua");
 plug(); run(1600);
-eq("linked with an empty project", header(), "P1-16 L1-6");
+eq("starts with arrangement and scenes", header(), "P1-15 A L1-5"); check("Arranger lit", hw.bled(LED.ARRANGER));
+click(B.ARRANGER); run(1500); eq("Arranger: the whole grid for clips", header(), "P1-16 L1-6");
 local names = { "Kick", "Snare", "Hats", "Perc", "Basse \u{E9}l\u{E9}c", "Pad", "Lead", "Vox", "FX", "Strings", "Arp", "Sub", "Choir", "Rhodes", "Bell", "Noise", "Extra 1", "Extra 2" };
 local colours = { 0xFF3020, 0xFF8000, 0xFFD000, 0x80FF00, 0x00FF40, 0x00FFC0, 0x00B0FF, 0x3050FF, 0x8030FF, 0xE030FF, 0xFF30A0, 0xFF3020, 0xFF8000, 0xFFD000, 0x00FF40, 0x00B0FF };
 for i, n in ipairs(names) do M.addTrack(n, i <= 4 and "Drum" or "Plugin", colours[(i - 1) % 16 + 1]); end
@@ -150,13 +151,21 @@ pad(0, 6); check("pads follow the window", not model.tracks[3].Mute); pad(0, 6);
 hw.button(B.DOWN, true); run(1000); hw.button(B.DOWN, false); run(50); check("arrows repeat", model.oy >= 5 and model.oy <= 8, model.oy);
 down(B.SHIFT); for _ = 1, 4 do click(B.UP); end; up(B.SHIFT);
 
--- Scenes
-click(B.ARRANGER); check("scene column", hw.bled(LED.ARRANGER) and model.cols == 15); eq("15 tracks", header(), "P1-15 L1-6");
-pad(15, 1); eq("scene launch", last(), "TriggerRow 1"); eq("scene name", toastText(), "Refrain"); M.launchPoint(); run(80); shot("scenes");
-down(B.SHIFT); pad(15, 2); up(B.SHIFT); eq("capture", last(), "InsertRowAndCapture 3");
-down(B.COPY); pad(15, 0); up(B.COPY); down(B.PASTE); pad(15, 5); up(B.PASTE); eq("scene copy", last(), "CopyRow 1 6");
+-- Arrangement and scenes
+click(B.ARRANGER); check("launch view", hw.bled(LED.ARRANGER) and model.cols == 15 and model.rows == 5); eq("15 tracks, 5 lines", header(), "P1-15 A L1-5");
+check("arrangement line lit", not dark(0, 0) and not dark(14, 0) and not dark(15, 0)); check("scenes lit", not dark(15, 1) and not dark(15, 5)); shot("launch");
+pad(1, 2); eq("clips are one line lower", last(), "TriggerClip 1 1"); eq("the right clip", clip(1, 2) and clip(1, 2).state or "none", clip(1, 2) and 3 or "none"); M.launchPoint();
+pad(3, 0); eq("arrangement of one track", last(), "TriggerArrangeTrack 3"); eq("toast", toastText(), "Arrangement: Perc"); check("shown as playing", model.arrange[3] and sum(3, 0) > 0);
+hi, lo = 0, 999; for _ = 1, 80 do run(10); hi = math.max(hi, sum(3, 0)); lo = math.min(lo, sum(3, 0)); end; check("arrangement pulses", hi > lo, hi .. "/" .. lo);
+n = count("TriggerArrangeTrack"); pad(15, 0); eq("arrangement of every track", count("TriggerArrangeTrack") - n, #model.tracks);
+pad(15, 2); eq("scene launch", last(), "TriggerRow 1"); eq("scene name", toastText(), "Refrain"); M.launchPoint(); run(80); shot("scenes");
+check("a launched scene takes over from the arrangement", not model.arrange[0] or not clip(0, 2));
+down(B.SHIFT); pad(15, 3); up(B.SHIFT); eq("capture", last(), "InsertRowAndCapture 3"); down(B.SHIFT); pad(4, 0); up(B.SHIFT); eq("Shift + arrangement selects the track", last(), "SelectTrack 4"); model.cur = 0; M.sync();
+down(B.COPY); pad(15, 1); up(B.COPY); down(B.PASTE); pad(15, 5); up(B.PASTE); eq("scene copy", last(), "CopyRow 1 5");
+click(B.DOWN); pad(15, 1); eq("scenes follow the window", last(), "TriggerRow 0"); eq("line 2", header(), "P1-15 A L2-6"); click(B.UP);
+click(B.RIGHT); pad(0, 0); eq("arrangement follows the window", last(), "TriggerArrangeTrack 1"); click(B.LEFT);
 model.tracks[9].Mute = true; M.sync(); pad(15, 6); check("unmute all", not model.tracks[9].Mute and not model.tracks[2].Mute); pad(15, 7); eq("stop all", last(), "StopAllClips");
-click(B.ARRANGER); eq("16 tracks again", model.cols, 16);
+click(B.ARRANGER); eq("16 tracks again", model.cols * 100 + model.rows, 1606);
 
 -- Encoders
 hw.turn(0, 1); run(20); eq("encoder 1 turns Q-Link 1", M.toQLinks[#M.toQLinks][1], 12); eq("by one step", M.toQLinks[#M.toQLinks][2], 1);
