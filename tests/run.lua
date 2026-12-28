@@ -230,6 +230,7 @@ for _ = 1, 110 do hw.jump(4000); run(1600); end; local _, c = hw.info(); check("
 -- Malformed input must not crash
 math.randomseed(7); for _ = 1, 20000 do local t = { "\xF0" }; if math.random(4) > 1 then t[2] = "\x7D\x4F\x58"; end; for _ = 1, math.random(0, 40) do t[#t + 1] = string.char(math.random(0, 127)); end; hw.midi(table.concat(t) .. "\xF7"); if math.random(20) == 1 then run(1); end end; run(3000);
 
+eq("no window outline: MPC 3.11.0 crashes on it after a script reload", count("Show") + count("Hide"), 0);
 -- Only the heartbeat may reach the MPC's tracks, while no script is loaded
 for _, m in ipairs(M.unmapped) do check("message nobody handles", m[1] == 0xBF and m[2] == 119, table.concat(m, " ")); end
 for _, e in ipairs(scriptErrors) do failed = failed + 1; realPrint("SCRIPT ERROR " .. e); end

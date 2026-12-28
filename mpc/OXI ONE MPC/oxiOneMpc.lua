@@ -16,13 +16,15 @@ local settings = {
     sceneColumn = false,      -- true : la 16e colonne lance les scenes des le demarrage
     selectOnLaunch = false,   -- true : lancer un clip selectionne aussi sa piste
     padVelocity = 100,        -- page Pads : velocite (Shift tenu = 127)
+    showWindow = false,       -- true : cadre "OXI" sur l'ecran de la MPC. MPC 3.11.0 plante alors si le
+                              -- script est recharge sans redemarrer la MPC
     qlinkColumns = true,      -- true : memes groupes de 4 Q-Links que la MPC ; false : par lignes
 };
 
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.1";
+local scriptRevision = "1.2";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -1025,8 +1027,10 @@ local function setUp()
     aperture.SetRows(clipRows);
     aperture.SetMinY(1);
     if aperture.OriginY.value < 1 then aperture.MoveToRow(1); end
-    aperture.SetLabel("OXI");
-    aperture.Show();
+    if settings.showWindow then
+        aperture.SetLabel("OXI");
+        aperture.Show();
+    end
 
     routeEncoders(true);
     bindGlobal();
@@ -1148,7 +1152,7 @@ function oxiOneMpc.OnUnload()
     end
     oxiOneMpc.mappings.script.RemoveCCToScript(chScript, ccHello);
     if ready then
-        aperture.Hide();
+        if settings.showWindow then aperture.Hide(); end
         send(cmdBye);
     end
     ready = false;

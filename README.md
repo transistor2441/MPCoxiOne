@@ -59,7 +59,7 @@ confirmations.
    (Preferences > Enhancements), ou par USB en mode contrôleur.
 2. Copie le dossier `mpc/OXI ONE MPC` entier dans `MPC Documents/Devices/`. Crée `Devices` s'il n'existe pas.
 3. Éjecte le disque. Dans **Preferences > Enhancements**, active **Unverified Controller Scripts**. S'il
-   était déjà actif, désactive-le puis réactive-le.
+   était déjà actif, redémarre la MPC.
 
 ### 3. Brancher
 
@@ -117,10 +117,14 @@ Back = écran Matrix ou Main, Shift + Back = réglages de l'OXI.
 - **Tempo des clignotements :** ils suivent le BPM. Pour les caler exactement sur les temps, active
   l'envoi de l'horloge MIDI vers le port de l'OXI dans les réglages de synchro de la MPC.
 
+- **« Oops! Your MPC recovered from an internal error » :** MPC 3.11.0 peut planter quand on désactive puis
+  réactive Unverified Controller Scripts. Préfère un redémarrage de la MPC. Après un plantage, elle coupe
+  toutes les options d'Enhancements : réactive les scripts et, si tu t'en sers, le partage réseau.
+
 ## Personnaliser
 
 Les premiers réglages de `oxiOneMpc.lua` se changent sans toucher au firmware : luminosité, accélération,
-colonne de scènes, vélocité. Désactive puis réactive Unverified Controller Scripts pour recharger.
+colonne de scènes, vélocité. Redémarre ensuite la MPC pour recharger le script.
 
 ## Compiler et tester
 
