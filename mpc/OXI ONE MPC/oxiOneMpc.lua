@@ -26,7 +26,7 @@ local settings = {
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.4";
+local scriptRevision = "1.5";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -93,6 +93,7 @@ local launchView = settings.launchView;   -- garde quand l'OXI est rebranche
 local held = {};                   -- bouton -> true
 local used = {};                   -- bouton tenu qui a deja servi avec un pad
 local copyMode, pasteMode = "copy", "paste";
+local armedHere = {};              -- piste -> true : armee par Rec + clip, a desarmer apres
 local pushedAt = nil;              -- heure du dernier deplacement envoye a la vue de la MPC
 local copySource = nil;            -- { clip = true, column, row } ou { row } (matrice globale)
 local queuedMutes = {};            -- piste -> true, appliques en relachant Mute
@@ -690,7 +691,40 @@ local function bindGrid()
     windowChanged();
 end
 
+-- Une piste armee joue tout ce qui est joue sur les pads, meme si une autre est selectionnee.
+-- Celles que Rec + clip a armees sont donc desarmees des qu'on n'enregistre plus, sauf la piste choisie.
+local function isRecording()
+    return truthy(mpc.sequencer.RecordState.value) or truthy(mpc.sequencer.OverdubState.value);
+end
+
+local function tidyArms()
+    if isRecording() or held[B.REC] then return; end
+    local count, current = trackCount(), mpc.tracks.currentTrack.Index.value;
+    for index in pairs(armedHere) do
+        if index ~= current then
+            armedHere[index] = nil;
+            if index < count then mpc.tracks.normalTracks[index].RecArm.value = false; end
+        end
+    end
+end
+
+local function armedCount()
+    local n = 0;
+    for index = 0, trackCount() - 1 do
+        if truthy(mpc.tracks.normalTracks[index].RecArm.value) then n = n + 1; end
+    end
+    return n;
+end
+
+local function disarmOthers(keep)
+    for index = 0, trackCount() - 1 do
+        local track = mpc.tracks.normalTracks[index];
+        if not keep[index] and truthy(track.RecArm.value) then track.RecArm.value = false; end
+    end
+end
+
 local function currentTrackChanged()
+    tidyArms();
     if encoderMode == "mix" then bindEncoders(); end
     if held[B.SHIFT] then mark("tracks", paintTracks); end
     mark("header", paintHeader);
@@ -699,6 +733,7 @@ end
 local function transportChanged()
     paintTransport();
     paintButtons();
+    tidyArms();
 end
 
 local function modeChanged()
@@ -743,6 +778,11 @@ local function recordClip(column, row)
         toast("Ferme d'abord la fenetre");
         return;
     end
+    -- Le premier clip d'un appui sur Rec repart d'une seule piste armee ; les suivants s'ajoutent
+    if not used[B.REC] then armedHere = {}; end
+    used[B.REC] = true;
+    armedHere[index] = true;
+    disarmOthers(armedHere);
     track.RecArm.value = true;
     aperture.SelectClip(column, row);
     aperture.SelectTrack(column);
@@ -811,8 +851,8 @@ local function clipPad(column, row)
     local clip = aperture.clipProperties[column][row];
     if clip.IsArrangement.value or trackAt(column) == nil then return; end
     if held[B.REC] then
-        used[B.REC] = true;
         recordClip(column, row);
+        used[B.REC] = true;
     elseif held[B.COPY] then
         used[B.COPY] = true;
         copyClip(column, row);
@@ -895,7 +935,11 @@ end
 
 local function trackPad(column, row)
     if column >= gridColumns() then
-        if row == stopRow then
+        if row == stopRow and held[B.SHIFT] then
+            disarmOthers({ [mpc.tracks.currentTrack.Index.value] = true });
+            armedHere = {};
+            toast("Autres pistes desarmees");
+        elseif row == stopRow then
             stopAll();
         else
             for index = 0, trackCount() - 1 do
@@ -977,11 +1021,18 @@ local function setPage(newPage)
     page = newPage;
     sendRoute();
     bindGrid();
+    if page == "pads" then
+        local armed = armedCount();
+        if armed > 1 then toast(armed .. " pistes armees"); end
+    end
 end
 
 local function toggleLaunchView()
-    if page ~= "clips" then return; end
-    launchView = not launchView;
+    -- Depuis la page Pads : revenir a la vue Lancement
+    local fromPads = page ~= "clips";
+    launchView = fromPads or not launchView;
+    page = "clips";
+    sendRoute();
     aperture.SetColumns(gridColumns());
     aperture.SetRows(visibleRows());
     bindGrid();
@@ -1069,7 +1120,10 @@ local released = {
             refresh();
         end
     end,
-    [B.REC] = function() if not used[B.REC] then recordReleased(); end end,
+    [B.REC] = function()
+        if not used[B.REC] then recordReleased(); end
+        mark("arms", tidyArms);
+    end,
 };
 
 local function modifiersChanged()
@@ -1134,7 +1188,7 @@ local function resetState()
     aperture = oxiOneMpc.clipMatrixAperture;
     ready, timerRunning = false, false;
     page, encoderMode, qlinkBank = "clips", "qlinks", 0;
-    held, used, queuedMutes, copySource, pushedAt = {}, {}, {}, nil, nil;
+    held, used, queuedMutes, copySource, pushedAt, armedHere = {}, {}, {}, nil, nil, {};
     parts, bound, mappedQLinks = {}, {}, {};
     trackEncoders, trackTargets = {}, {};
     padCache, buttonCache, textCache, barCache = {}, {}, {}, {};

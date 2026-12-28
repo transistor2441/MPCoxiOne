@@ -140,6 +140,16 @@ click(B.UNDO); eq("undo", last(), "Undo"); down(B.SHIFT); click(B.UNDO); up(B.SH
 -- Record
 down(B.REC); pad(2, 1); up(B.REC); check("Rec + clip overdubs", model.dub > 0 and model.tracks[3].RecArm and model.cur == 2); check("Rec lit", hw.bled(LED.REC));
 click(B.REC); check("Rec again stops recording", model.dub == 0 and model.rec == 0);
+-- A track left armed would answer to every pad
+local function armed() local s = {}; for i, t in ipairs(model.tracks) do if t.RecArm then s[#s + 1] = i - 1; end end; return table.concat(s, ","); end
+model.tracks[8].RecArm = true; M.sync(); down(B.REC); pad(4, 1); up(B.REC); eq("Rec + clip arms that track only", armed(), "4"); click(B.REC); eq("still armed while selected", armed(), "4");
+model.cur = 1; M.sync(); run(60); eq("disarmed when leaving the track", armed(), "");
+down(B.REC); pad(5, 1); pad(6, 1); up(B.REC); eq("several clips in one go", armed(), "5,6"); model.cur = 2; M.sync(); run(60); eq("kept while recording", armed(), "5,6"); click(B.REC); run(60); eq("disarmed when recording stops", armed(), "");
+down(B.SHIFT); pad(3, 7); pad(4, 7); up(B.SHIFT); model.cur = 3; M.sync(); run(100); eq("tracks armed by hand are left alone", armed(), "3,4");
+click(B.KEYBOARD); eq("the pads page warns", toastText(), "2 pistes armees");
+click(B.ARRANGER); eq("Arranger comes back from the pads page", header(), "P1-15 A L1-5"); check("on the clips page", hw.bled(LED.SEQ1) and hw.bled(LED.ARRANGER));
+down(B.SHIFT); pad(15, 7); up(B.SHIFT); eq("Shift + stop all: only the current track stays armed", armed(), "3"); model.tracks[4].RecArm = false; M.sync();
+click(B.KEYBOARD); click(B.KEYBOARD); eq("Keyboard goes back too", header(), "P1-15 A L1-5"); click(B.ARRANGER); eq("and Arranger still toggles", header(), "P1-16 L1-6"); model.cur = 2; M.sync(); run(1500);
 down(B.SHIFT); click(B.REC); up(B.SHIFT); check("Shift + Rec records", model.rec == 2); click(B.REC);
 model.popup = "Save"; M.sync(); n = count("TriggerClip"); down(B.REC); pad(2, 1); up(B.REC); eq("no recording under a window", count("TriggerClip"), n); model.popup = "No Popup"; M.sync();
 eq("and Rec itself did nothing", model.dub + model.rec, 0);

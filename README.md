@@ -76,12 +76,13 @@ toujours, même si un firmware est défectueux.
 ### Page Clips (bouton 1)
 
 Au démarrage, la vue **Lancement** montre l'arrangement en haut, les scènes à droite et 15 pistes × 5 clips.
-**Arranger** passe à la vue **Clips** (16 pistes × 6 clips) et revient.
+**Arranger** passe à la vue **Clips** (16 pistes × 6 clips) et revient ; depuis la page Pads, il ramène à la
+vue Lancement.
 
 | Geste | Effet |
 |---|---|
 | Pad blanc, ligne 1 (vue Lancement) | rendre la piste à l'arrangement ; dernier pad : toutes les pistes |
-| Pad, colonne 16 (vue Lancement) | lancer la scène ; ligne 7 : tout démuter ; ligne 8 : tout arrêter |
+| Pad, colonne 16 (vue Lancement) | lancer la scène ; ligne 7 : tout démuter ; ligne 8 : tout arrêter (avec Shift : désarmer les autres pistes) |
 | Pad, autres lignes au-dessus des mutes | lancer le clip |
 | Pad, ligne 7 | mute de la piste (sombre = mutée) |
 | Pad, ligne 8 | arrêter les clips de la piste |
@@ -89,7 +90,7 @@ Au démarrage, la vue **Lancement** montre l'arrangement en haut, les scènes à
 | Shift + ligne 7 / ligne 8 | sélectionner / armer la piste |
 | Mute tenu + ligne 7 | préparer plusieurs mutes, appliqués ensemble en relâchant |
 | Mute tenu + ligne 8 | solo |
-| Rec tenu + clip | overdub dans ce clip (avec Shift : enregistrer) |
+| Rec tenu + clip | overdub dans ce clip (avec Shift : enregistrer). N'arme que cette piste ; plusieurs clips dans le même appui s'ajoutent |
 | Copy + clip, puis Paste + clip | copier, coller. Copy seul : oublier la copie |
 | Shift + Copy + clip | dupliquer dans le prochain emplacement libre dessous |
 | Shift + Paste + clip | effacer (Undo pour revenir) |
@@ -117,6 +118,8 @@ Back = écran Matrix ou Main, Shift + Back = réglages de l'OXI.
 - **L'OXI reste sur « attente du script » :** vérifie l'option Unverified Controller Scripts et que les
   deux fichiers sont dans le même dossier. Regarde ensuite le nom exact du port de l'OXI dans les
   réglages MIDI de la MPC : il doit figurer sur les lignes `input=` et `output=` de `oxiOneMpc.ini`.
+- **Les pads jouent plusieurs pistes à la fois :** ces pistes sont armées. **Shift + dernier pad de la ligne 8**
+  (vue Lancement) désarme toutes les pistes sauf celle qui est sélectionnée.
 - **« Versions differentes » :** installe le firmware et le script de la même version du projet.
 - **Tempo des clignotements :** ils suivent le BPM. Pour les caler exactement sur les temps, active
   l'envoi de l'horloge MIDI vers le port de l'OXI dans les réglages de synchro de la MPC.
