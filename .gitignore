@@ -1,0 +1,6 @@
+build/
+tests/shots.json
+.DS_Store
+._*
+__pycache__/
+OXI-ONE-MK1-SDK/

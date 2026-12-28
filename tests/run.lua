@@ -1,0 +1,226 @@
+local dir = arg_dir or "tests/";
+local M = dofile(dir .. "fake_mpc.lua");
+local model = M.model;
+local realPrint, scriptErrors = print, {};
+print = function(...) local s = table.concat({ ... }, " "); if not s:find("revision") then scriptErrors[#scriptErrors + 1] = s; end end;
+
+local B = { LEFT = 2, KEYBOARD = 4, SEQ3 = 5, UP = 6, ARRANGER = 8, SEQ2 = 9, DOWN = 10, SAVE = 11, BACK = 12, SEQ1 = 13, RIGHT = 14, LOAD = 15,
+    ENC1 = 16, SHIFT = 17, MOD = 18, COPY = 19, ENC2 = 20, STOP = 21, PASTE = 23, PLAY = 25, UNDO = 27, ENC4 = 28, REC = 29, MUTE = 32 };
+local LED = { SHIFT = 8, STOP = 9, SEQ1 = 10, REC = 11, PLAY = 12, KEYBOARD = 4, MUTE = 19, ARRANGER = 2, MOD = 37 };
+
+local attached = false;
+local queue = {};
+function from_oxi(...) if attached then queue[#queue + 1] = { ... }; end end
+local function run(ms)
+    for _ = 1, ms do
+        hw.tick();
+        local q = queue; queue = {};
+        for _, m in ipairs(q) do M.receive(table.unpack(m)); end
+        if M.now then M.tick(); end
+    end
+end
+local function plug() hw.usb(true); attached = true; oxiOneMpc.OnLoad(); M.sync(); end
+local function unplug() hw.usb(false); attached = false; oxiOneMpc.OnUnload(); end
+local function pad(x, y) hw.pad(x, y, true); run(20); hw.pad(x, y, false); run(80); end
+local function down(b) hw.button(b, true); run(60); end
+local function up(b) hw.button(b, false); run(60); end
+local function click(b) down(b); up(b); end
+local function led(x, y) return { hw.led(x, y) }; end
+local function dark(x, y) local c = led(x, y); return c[1] + c[2] + c[3] == 0; end
+local function sum(x, y) local c = led(x, y); return c[1] + c[2] + c[3]; end
+local function last() local c = M.calls[#M.calls]; return c and table.concat({ table.unpack(c) }, " ") or ""; end
+local function count(name) local n = 0; for _, c in ipairs(M.calls) do if c[1] == name then n = n + 1; end end; return n; end
+local function clip(c, r) return model.clips[c .. "," .. r]; end
+
+-- Screen text, by matching the font against the frame
+local glyphs = {};
+do
+    local i = 32;
+    for line in io.lines(dir .. "../firmware/font.h") do
+        local a, b, c, d, e = line:match("{(0x%x+), (0x%x+), (0x%x+), (0x%x+), (0x%x+)}");
+        if a then glyphs[string.char(tonumber(a), tonumber(b), tonumber(c), tonumber(d), tonumber(e))] = string.char(i); i = i + 1; end
+    end
+end
+local function text(y, x, n, inverted)
+    local s, o = hw.oled(), {};
+    for k = 0, n - 1 do
+        local g = {};
+        for col = 0, 4 do
+            local v = 0;
+            for bit = 0, 6 do
+                local px, py = x + k * 5 + col, y + bit;
+                local lit = px < 128 and (s:byte((py // 8) * 128 + px + 1) >> (py % 8)) & 1 or 0;
+                if inverted then lit = 1 - lit; end
+                v = v | lit << bit;
+            end
+            g[#g + 1] = string.char(v);
+        end
+        o[#o + 1] = glyphs[table.concat(g)] or "~";
+    end
+    return (table.concat(o):gsub("%s+$", ""));
+end
+local function header() return text(1, 2, 16, true); end
+local function info() return text(11, 0, 21); end
+local function toastText() return text(11, 2, 25, true); end
+
+local shots = {};
+local function shot(name)
+    local pads, buttons = {}, {};
+    for y = 0, 7 do for x = 0, 15 do local c = led(x, y); pads[#pads + 1] = string.format("%d,%d,%d", c[1], c[2], c[3]); end end
+    for i = 0, 54 do if hw.bled(i) then buttons[#buttons + 1] = i; end end
+    local hex = hw.oled():gsub(".", function(c) return string.format("%02x", c:byte()); end);
+    shots[#shots + 1] = string.format('"%s":{"pads":[%s],"buttons":[%s],"oled":"%s"}', name, "[" .. table.concat(pads, "],[") .. "]", table.concat(buttons, ","), hex);
+end
+
+local passed, failed = 0, 0;
+local function check(what, ok, extra)
+    if ok then passed = passed + 1; else failed = failed + 1; realPrint("FAIL " .. what .. (extra and "  -> " .. tostring(extra) or "")); end
+end
+local function eq(what, got, want) check(what, got == want, tostring(got) .. " instead of " .. tostring(want)); end
+
+-- Before the MPC -------------------------------------------------------------------------------
+run(500);
+eq("waiting screen", text(24, 4, 24), "Branche l'USB sur la MPC");
+local moving = false; for x = 0, 15 do for y = 0, 7 do moving = moving or not dark(x, y); end end
+check("waiting animation", moving);
+hw.usb(true); run(700);
+eq("USB but no script", text(18, 1, 25), "USB ok, attente du script"); shot("waiting");
+hw.usb(false); run(50);
+
+-- MPC start: the project is not there yet when the script loads
+M.load(dir .. "../mpc/OXI ONE MPC/oxiOneMpc.lua");
+plug(); run(1600);
+eq("linked with an empty project", header(), "P1-16 L1-6");
+local names = { "Kick", "Snare", "Hats", "Perc", "Basse \u{E9}l\u{E9}c", "Pad", "Lead", "Vox", "FX", "Strings", "Arp", "Sub", "Choir", "Rhodes", "Bell", "Noise", "Extra 1", "Extra 2" };
+local colours = { 0xFF3020, 0xFF8000, 0xFFD000, 0x80FF00, 0x00FF40, 0x00FFC0, 0x00B0FF, 0x3050FF, 0x8030FF, 0xE030FF, 0xFF30A0, 0xFF3020, 0xFF8000, 0xFFD000, 0x00FF40, 0x00B0FF };
+for i, n in ipairs(names) do M.addTrack(n, i <= 4 and "Drum" or "Plugin", colours[(i - 1) % 16 + 1]); end
+for c = 0, 17 do for r = 1, 8 do if (c * 7 + r * 3) % 5 < 3 then M.setClip(c, r, { state = 2, colour = 0xFF000000 | colours[c % 16 + 1], name = "Clip " .. r }); end end end
+run(200);
+check("clip pads light once the project is loaded", not dark(0, 1), sum(0, 1));
+eq("current track shown", info(), "Kick");
+eq("Q-Link bank shown", text(11, 118, 2), "Q1");
+eq("Q-Link name", text(21, 0, 12), "Param 12");
+eq("Q-Link 2 is the one below it", text(21, 66, 12), "Param 8");
+check("STOP lit when stopped", hw.bled(LED.STOP) and not hw.bled(LED.PLAY));
+
+-- Clips
+model.clips["0,1"] = { state = 2, colour = 0xFFFF3020, name = "Boum" }; M.sync(); run(50);
+pad(0, 0); eq("launch reaches the clip", clip(0, 1).state, 3);
+eq("toast with the names", toastText(), "Boum / Kick"); eq("launching does not change the track", model.cur, 0);
+M.launchPoint(); run(60); eq("clip plays", clip(0, 1).state, 4);
+local hi, lo = 0, 999; for _ = 1, 60 do run(10); hi = math.max(hi, sum(0, 0)); lo = math.min(lo, sum(0, 0)); end
+check("a playing clip pulses", hi > lo * 1.8 and lo > 0, hi .. "/" .. lo);
+run(1500); eq("toast goes away", info(), "Kick");
+click(B.PLAY); check("play", model.playing and hw.bled(LED.PLAY)); shot("clips");
+model.bpm = 98.5; M.sync(); run(80); eq("tempo", text(1, 106, 4, true), "98.5");
+
+-- Track rows
+pad(3, 6); check("mute", model.tracks[4].Mute); local m = sum(3, 6); pad(3, 6); check("unmute", not model.tracks[4].Mute); check("muted is darker", sum(3, 6) > m * 2, sum(3, 6) .. "/" .. m);
+down(B.MUTE); pad(1, 6); pad(2, 6); check("prepared mutes wait", not model.tracks[2].Mute); shot("mutes");
+pad(5, 7); check("solo", model.tracks[6].Solo); up(B.MUTE);
+check("prepared mutes land together", model.tracks[2].Mute and model.tracks[3].Mute); model.tracks[6].Solo = false;
+down(B.MUTE); pad(1, 6); pad(1, 6); up(B.MUTE); check("a mute prepared twice is cancelled", model.tracks[2].Mute);
+down(B.SHIFT); pad(4, 6); eq("select track", model.cur, 4); pad(4, 7); check("arm", model.tracks[5].RecArm); run(1500); shot("shift"); up(B.SHIFT);
+eq("accents removed", info(), "Basse elec"); model.tracks[5].RecArm = false;
+pad(0, 7); eq("stop the track's clips", clip(0, 1).state, 5); M.launchPoint();
+
+-- Edit clips
+model.clips["5,3"] = nil; M.sync();
+down(B.SHIFT); pad(5, 2); check("Shift + empty slot makes a clip", clip(5, 3)); up(B.SHIFT); eq("and selects it", model.selected, "5,3");
+model.clips["0,5"] = nil; M.sync();
+down(B.COPY); pad(0, 0); up(B.COPY); down(B.PASTE); pad(0, 4); up(B.PASTE); eq("copy and paste", clip(0, 5) and clip(0, 5).name, "Boum");
+local n = count("CopyClip"); down(B.PASTE); pad(6, 4); up(B.PASTE); eq("no paste onto another track type", count("CopyClip"), n);
+down(B.SHIFT); down(B.PASTE); up(B.SHIFT); pad(0, 4); up(B.PASTE); check("delete", not clip(0, 5));
+for r = 2, 4 do model.clips["0," .. r] = { state = 2, colour = 0xFF00FF00, name = "x" }; end; M.sync();
+down(B.SHIFT); down(B.COPY); pad(0, 0); up(B.COPY); up(B.SHIFT); eq("duplicate to the next free slot", last(), "CopyClip 0 1 0 5");
+click(B.COPY); run(60); check("Copy alone forgets the copy", not hw.bled(28)); eq("and says so", toastText(), "Copie annulee");
+click(B.UNDO); eq("undo", last(), "Undo"); down(B.SHIFT); click(B.UNDO); up(B.SHIFT); eq("redo", last(), "Redo");
+
+-- Record
+down(B.REC); pad(2, 1); up(B.REC); check("Rec + clip overdubs", model.dub > 0 and model.tracks[3].RecArm and model.cur == 2); check("Rec lit", hw.bled(LED.REC));
+click(B.REC); check("Rec again stops recording", model.dub == 0 and model.rec == 0);
+down(B.SHIFT); click(B.REC); up(B.SHIFT); check("Shift + Rec records", model.rec == 2); click(B.REC);
+model.popup = "Save"; M.sync(); n = count("TriggerClip"); down(B.REC); pad(2, 1); up(B.REC); eq("no recording under a window", count("TriggerClip"), n); model.popup = "No Popup"; M.sync();
+eq("and Rec itself did nothing", model.dub + model.rec, 0);
+
+-- Move
+click(B.DOWN); eq("down", model.oy, 2); click(B.UP); click(B.UP); eq("never onto the arrangement", model.oy, 1);
+click(B.RIGHT); eq("right", model.ox, 1); click(B.RIGHT); click(B.RIGHT); eq("stops at the last track", model.ox, 2); run(100); eq("window in the header", header(), "P3-18 L1-6");
+pad(0, 6); check("pads follow the window", not model.tracks[3].Mute); pad(0, 6); down(B.SHIFT); click(B.LEFT); up(B.SHIFT); eq("Shift jumps", model.ox, 0);
+hw.button(B.DOWN, true); run(1000); hw.button(B.DOWN, false); run(50); check("arrows repeat", model.oy >= 5 and model.oy <= 8, model.oy);
+down(B.SHIFT); for _ = 1, 4 do click(B.UP); end; up(B.SHIFT);
+
+-- Scenes
+click(B.ARRANGER); check("scene column", hw.bled(LED.ARRANGER) and model.cols == 15); eq("15 tracks", header(), "P1-15 L1-6");
+pad(15, 1); eq("scene launch", last(), "TriggerRow 1"); eq("scene name", toastText(), "Refrain"); M.launchPoint(); run(80); shot("scenes");
+down(B.SHIFT); pad(15, 2); up(B.SHIFT); eq("capture", last(), "InsertRowAndCapture 3");
+down(B.COPY); pad(15, 0); up(B.COPY); down(B.PASTE); pad(15, 5); up(B.PASTE); eq("scene copy", last(), "CopyRow 1 6");
+model.tracks[9].Mute = true; M.sync(); pad(15, 6); check("unmute all", not model.tracks[9].Mute and not model.tracks[2].Mute); pad(15, 7); eq("stop all", last(), "StopAllClips");
+click(B.ARRANGER); eq("16 tracks again", model.cols, 16);
+
+-- Encoders
+hw.turn(0, 1); run(20); eq("encoder 1 turns Q-Link 1", M.toQLinks[#M.toQLinks][1], 12); eq("by one step", M.toQLinks[#M.toQLinks][2], 1);
+M.sync(); run(100); eq("value on the screen", text(29, 0, 12), tostring(model.qlinks[12].value));
+run(300); local v = model.qlinks[8].value; for _ = 1, 5 do hw.turn(1, -1); run(12); end; check("fast turns accelerate", model.qlinks[8].value <= v - 13, v - model.qlinks[8].value);
+run(300); v = model.qlinks[8].value; down(B.SHIFT); check("fine adjust on", M.fine); for _ = 1, 5 do hw.turn(1, -1); run(12); end; up(B.SHIFT); eq("Shift: no acceleration", model.qlinks[8].value, v - 5); check("fine adjust off", not M.fine);
+click(B.ENC2); hw.turn(0, 1); run(20); eq("bank 2", M.toQLinks[#M.toQLinks][1], 13); run(60); eq("bank 2 names", text(21, 0, 12), "Param 13");
+hw.turn(3, 300); run(60); eq("nothing lost in a big turn", model.qlinks[1].value, 127);
+model.cur = 4; M.sync(); click(B.MOD); run(60); eq("mixer page", text(21, 0, 12), "Volume"); eq("mixer value", text(29, 0, 12), "0.0 dB"); check("MOD lit", hw.bled(LED.MOD));
+hw.turn(1, 10); run(60); check("pan", model.tracks[5].Pan > 0.55); shot("mix"); hw.turn(0, 1000); run(200); eq("volume stops at the top", model.tracks[5].Volume, 1);
+down(B.SHIFT); pad(6, 6); up(B.SHIFT); hw.turn(2, 5); run(60); check("mixer follows the track", model.tracks[7].Send1 > 0 and model.tracks[5].Send1 == 0);
+click(B.ENC1); eq("back to Q-Links", text(21, 0, 12), "Param 12");
+
+-- Pads page
+for i = 0, 127 do model.padColour[i] = i % 16 < 12 and (0xFF000000 | colours[i // 16 + 1]) or 0; end; M.sync();
+click(B.KEYBOARD); check("pads page", hw.bled(LED.KEYBOARD) and not hw.bled(LED.SEQ1)); eq("pads header", header(), "PADS A-H"); shot("pads");
+pad(0, 7); eq("bottom left is A01", M.toPads[#M.toPads][2], 0); eq("released", M.toPads[#M.toPads][1], false); eq("velocity", M.toPads[#M.toPads - 1][3], 100);
+pad(4, 7); eq("B01", M.toPads[#M.toPads][2], 16); pad(15, 0); eq("top right is H16", M.toPads[#M.toPads][2], 127); check("unassigned pad dark", dark(0, 4)); check("assigned pad lit", not dark(0, 7));
+down(B.SHIFT); hw.pad(1, 7, true); run(20); eq("Shift = full velocity", M.toPads[#M.toPads][3], 127); hw.pad(1, 7, false); up(B.SHIFT);
+click(B.MUTE); eq("pad mute screen", model.mode, "Pad Mute"); eq("shown", header(), "PADS: MUTES"); click(B.MUTE); eq("and back", model.mode, "Main Mode");
+click(B.RIGHT); eq("arrows change the track here", model.cur, 7);
+hw.pad(2, 7, true); run(20); click(B.SEQ1); hw.pad(2, 7, false); run(20); check("a pad held across pages is let go", M.toPads[#M.toPads][1] == false and M.toPads[#M.toPads][2] == 2);
+check("clips page again", hw.bled(LED.SEQ1) and not dark(0, 0));
+
+-- Transport and the rest
+click(B.STOP); check("stop", not model.playing); click(B.STOP); eq("stop twice: beginning", last(), "JumpToBeginning");
+down(B.SHIFT); click(B.STOP); eq("Shift + Stop", last(), "StopAllClips"); click(B.PLAY); eq("tap tempo", last(), "tapTempo.Press"); up(B.SHIFT);
+click(B.BACK); eq("matrix screen", model.mode, "Clip Matrix"); click(B.BACK); eq("main screen", model.mode, "Main Mode");
+click(B.SAVE); eq("save", last(), "RequestModeChange Save"); click(B.LOAD); eq("browser", model.mode, "Browser");
+click(B.SEQ2); eq("not there yet", toastText(), "Steps: etape 2");
+
+-- Settings on the OXI
+down(B.SHIFT); n = #M.calls; hw.button(B.BACK, true); run(60); hw.button(B.BACK, false); up(B.SHIFT); eq("settings", text(1, 2, 8, true), "REGLAGES"); eq("the MPC sees nothing of it", #M.calls, n); check("Shift not stuck", not hw.bled(LED.SHIFT)); shot("settings");
+hw.turn(0, -4); run(60); eq("pad level", text(11, 60, 4), "40%"); hw.button(B.BACK, true); run(60); hw.button(B.BACK, false); run(60); eq("settings closed", header(), "P1-16 L1-6"); eq("mode unchanged", model.mode, "Browser");
+local function boot() local _, _, b = hw.info(); return b; end; boot();
+down(B.SHIFT); click(B.BACK); up(B.SHIFT); hw.button(B.ENC4, true); run(1500); check("not yet", not boot()); run(700); check("long push: update mode", boot()); hw.button(B.ENC4, false); run(20); click(B.BACK);
+
+-- Link
+local before = M.sent; run(20000); check("quiet when nothing happens", M.sent - before < 20, M.sent - before); eq("still linked", header(), "P1-16 L1-6"); check("timer asleep", M.interval == nil);
+model.tracks[1].Mute = true; model.clips["1,1"] = { state = 2, colour = 0xFF00FF00, name = "" }; M.sync(); run(100); check("changes on the MPC show up", sum(1, 0) > 0);
+attached = false; hw.usb(false); run(30); eq("cable out", text(24, 4, 24), "Branche l'USB sur la MPC"); oxiOneMpc.OnUnload(); eq("no listener left", M.listenerCount(), 0);
+check("no mapping left", not next(M.map.script) and not next(M.map.scriptCC) and not next(M.map.virtual) and not next(M.map.qlink));
+plug(); run(1700); eq("cable back in", header(), "P1-16 L1-6"); check("colours back", not dark(1, 0));
+oxiOneMpc.OnUnload(); run(50); eq("script unloaded: waiting", text(18, 1, 25), "USB ok, attente du script"); oxiOneMpc.OnLoad(); run(1700); eq("script reloaded", header(), "P1-16 L1-6");
+click(B.KEYBOARD); hw.pad(0, 7, true); run(20); local keep = attached; attached = true; M.interval = nil; local hc = oxiOneMpc.HandleMIDICC; oxiOneMpc.HandleMIDICC = function() end; run(8000);
+eq("MPC stops answering: waiting", text(18, 1, 25), "USB ok, attente du script"); check("held pad let go", M.toPads[#M.toPads][1] == false); hw.pad(0, 7, false); oxiOneMpc.HandleMIDICC = hc; run(1700); eq("and recovers by itself", header(), "PADS A-H"); click(B.SEQ1);
+-- Congested USB: nothing may be lost
+hw.block(true); hw.pad(8, 6, true); run(5); hw.pad(8, 6, false); run(5); hw.block(false); local mu = model.tracks[9].Mute; run(100); check("late but not lost", model.tracks[9].Mute ~= mu);
+-- Another version of the script
+hw.midi("\xF0\x7D\x4F\x58\x01\x09\xF7"); run(60); eq("version check", text(20, 14, 20), "Versions differentes");
+hw.midi("\xF0\x7D\x4F\x58\x01\x01\xF7"); run(1800); eq("right version again", header(), "P1-16 L1-6");
+-- Fewer tracks than before
+model.cur = 0; while #model.tracks > 2 do table.remove(model.tracks); end; M.sync(); run(100); check("removed tracks go dark", dark(5, 6) and dark(5, 0)); pad(9, 6); pad(9, 0); pad(9, 7);
+-- Power: everything white
+for y = 0, 7 do for i = 0, 15 do hw.midi("\xF0\x7D\x4F\x58\x03" .. string.char(y * 16 + i, 0, 127, 127, 127) .. "\xF7"); end end; run(60);
+local total = 0; for y = 0, 7 do for x = 0, 15 do total = total + sum(x, y); end end; check("LED power is limited", total <= 5600 and total > 3000, total);
+-- Dimming
+for _ = 1, 110 do hw.jump(4000); run(1600); end; local _, c = hw.info(); check("screen dims when unused", c < 60, c);
+-- Malformed input must not crash
+math.randomseed(7); for _ = 1, 20000 do local t = { "\xF0" }; if math.random(4) > 1 then t[2] = "\x7D\x4F\x58"; end; for _ = 1, math.random(0, 40) do t[#t + 1] = string.char(math.random(0, 127)); end; hw.midi(table.concat(t) .. "\xF7"); if math.random(20) == 1 then run(1); end end; run(3000);
+
+-- Only the heartbeat may reach the MPC's tracks, while no script is loaded
+for _, m in ipairs(M.unmapped) do check("message nobody handles", m[1] == 0xBF and m[2] == 119, table.concat(m, " ")); end
+for _, e in ipairs(scriptErrors) do failed = failed + 1; realPrint("SCRIPT ERROR " .. e); end
+local f = assert(io.open(dir .. "shots.json", "w")); f:write("{" .. table.concat(shots, ",") .. "}"); f:close();
+realPrint(passed .. " passed, " .. failed .. " failed");
+if failed > 0 then error("tests failed"); end

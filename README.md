@@ -1,0 +1,145 @@
+# MPCoxiOne
+
+Transforme l'**OXI ONE MK1** en surface de contrôle pour une **MPC autonome** (MPC OS 3.11) : clips, scènes,
+mutes, transport, Q-Links, mixer et les 128 pads, avec les couleurs et les noms de la MPC sur l'OXI.
+
+![Pages affichées par l'OXI ONE, rendues par la simulation](docs/apercu.png)
+
+> **Version 1.0, en cours d'essai.** Le firmware et le script ont été testés ensemble en simulation, pas
+> encore validés sur le matériel. Projet personnel, sans lien avec OXI Instruments ni Akai Professional.
+
+Le projet a deux moitiés, à installer ensemble :
+
+- un **firmware** pour l'OXI, bâti sur le [SDK d'OXI Instruments](https://github.com/transistor2441/OXI-ONE-MK1-SDK) ;
+  il remplace le firmware d'origine (et donc ses modes génératifs) tant qu'il est installé ;
+- un **script de contrôleur** Lua pour la MPC, qui décide du rôle de chaque pad et bouton.
+
+| Dossier | Contenu |
+|---|---|
+| `install` | le firmware prêt à envoyer et l'outil d'envoi d'OXI |
+| `mpc` | le dossier à copier sur la MPC |
+| `firmware` | le code du firmware ; le protocole est décrit dans `proto.h` |
+| `tests` | le firmware et le script reliés à une fausse MPC |
+
+## Installer
+
+Télécharge le projet : **Code > Download ZIP**, ou `git clone`.
+
+### Avant de commencer
+
+Sauvegarde tes projets OXI avec l'app OXI et garde le fichier du firmware officiel sous la main. Ce
+firmware n'écrit jamais dans la mémoire des projets, mais une copie reste plus sûre.
+
+### 1. Le firmware, sur l'OXI
+
+Éteins l'OXI, tiens **Mute**, allume-le et branche-le à l'ordinateur. **Aucun disque n'apparaît** : l'OXI
+devient un port MIDI nommé « OXI ONE FW Update ». Ferme l'app OXI et ton logiciel de musique.
+
+Depuis le dossier du projet, sur macOS ou Linux :
+
+```sh
+cd install
+python3 -m venv ~/oxi-venv
+~/oxi-venv/bin/pip install python-rtmidi
+~/oxi-venv/bin/python oxi_one_upload.py ports
+~/oxi-venv/bin/python oxi_one_upload.py upload oxi_one_mpc.syx
+```
+
+La commande `ports` doit lister « OXI ONE FW Update » avant l'envoi. L'OXI redémarre ensuite tout seul et
+attend la MPC. Envoie le `.syx` avec cet outil seulement : un logiciel SysEx ordinaire n'attend pas les
+confirmations.
+
+- **Port absent :** éteins vraiment l'OXI (il a une batterie), tiens Mute avant et pendant l'allumage, et
+  essaie un autre câble : certains ne font que la charge.
+- **`pip install` échoue sur Mac :** avec Python 3.13 ou plus, il faut `xcode-select --install`.
+
+### 2. Le script, sur la MPC
+
+1. Accède au disque interne de la MPC depuis l'ordinateur : par le réseau avec **Network SMB File Share**
+   (Preferences > Enhancements), ou par USB en mode contrôleur.
+2. Copie le dossier `mpc/OXI ONE MPC` entier dans `MPC Documents/Devices/`. Crée `Devices` s'il n'existe pas.
+3. Éjecte le disque. Dans **Preferences > Enhancements**, active **Unverified Controller Scripts**. S'il
+   était déjà actif, désactive-le puis réactive-le.
+
+### 3. Brancher
+
+Relie l'USB-C de l'OXI à un port USB-A de la MPC. Après une ou deux secondes, la MPC affiche « OXI ONE »
+et les clips s'allument sur l'OXI.
+
+### Revenir au firmware officiel
+
+Tiens **Mute** à l'allumage et installe le firmware officiel de la même façon. Mute à l'allumage marche
+toujours, même si un firmware est défectueux.
+
+## Commandes
+
+### Page Clips (bouton 1)
+
+| Geste | Effet |
+|---|---|
+| Pad, lignes 1 à 6 | lancer le clip |
+| Pad, ligne 7 | mute de la piste (sombre = mutée) |
+| Pad, ligne 8 | arrêter les clips de la piste |
+| Shift + clip | sélectionner ; sur un emplacement vide, créer un clip |
+| Shift + ligne 7 / ligne 8 | sélectionner / armer la piste |
+| Mute tenu + ligne 7 | préparer plusieurs mutes, appliqués ensemble en relâchant |
+| Mute tenu + ligne 8 | solo |
+| Rec tenu + clip | overdub dans ce clip (avec Shift : enregistrer) |
+| Copy + clip, puis Paste + clip | copier, coller. Copy seul : oublier la copie |
+| Shift + Copy + clip | dupliquer dans le prochain emplacement libre dessous |
+| Shift + Paste + clip | effacer (Undo pour revenir) |
+| Flèches 16 32 48 64 | déplacer la fenêtre ; avec Shift, d'une page |
+| Arranger | 16e colonne : scènes, tout démuter, tout arrêter |
+| Shift + scène | capturer les clips en cours dans une nouvelle scène |
+
+### Page Pads (Keyboard)
+
+Les 128 pads de la piste : banques A à D en bas, E à H en haut. Shift = vélocité 127. Mute ouvre l'écran
+Pad Mute de la MPC. Les flèches 16 et 64 changent de piste.
+
+### Encodeurs
+
+Tourner règle les Q-Links. Appuyer sur l'encodeur 1 à 4 choisit le groupe de Q-Links. Mod passe au
+mixer de la piste (volume, pan, send 1, send 2). Shift = réglage fin.
+
+### Partout
+
+Play, Stop (deux fois : retour au début), Rec = overdub, Shift + Rec = enregistrer, Shift + Play = tap
+tempo, Shift + Stop = arrêter tous les clips, Undo, Shift + Undo = redo, Save, Load = navigateur,
+Back = écran Matrix ou Main, Shift + Back = réglages de l'OXI.
+
+## Si ça ne marche pas
+
+- **L'OXI reste sur « attente du script » :** vérifie l'option Unverified Controller Scripts et que les
+  deux fichiers sont dans le même dossier. Regarde ensuite le nom exact du port de l'OXI dans les
+  réglages MIDI de la MPC : il doit figurer sur les lignes `input=` et `output=` de `oxiOneMpc.ini`.
+- **« Versions differentes » :** installe le firmware et le script de la même version du projet.
+- **Tempo des clignotements :** ils suivent le BPM. Pour les caler exactement sur les temps, active
+  l'envoi de l'horloge MIDI vers le port de l'OXI dans les réglages de synchro de la MPC.
+
+## Personnaliser
+
+Les premiers réglages de `oxiOneMpc.lua` se changent sans toucher au firmware : luminosité, accélération,
+colonne de scènes, vélocité. Désactive puis réactive Unverified Controller Scripts pour recharger.
+
+## Compiler et tester
+
+Il faut CMake, `arm-none-eabi-gcc` et le SDK avec ses sous-modules :
+
+```sh
+git clone --recursive https://github.com/transistor2441/OXI-ONE-MK1-SDK
+cmake -S firmware -B build -DOXI_SDK=$PWD/OXI-ONE-MK1-SDK
+cmake --build build
+tests/run.sh $PWD/OXI-ONE-MK1-SDK      # gcc, pkg-config et liblua5.4-dev
+```
+
+## Suite prévue
+
+- [x] Étape 1 : clips, scènes, mutes, transport, Q-Links, mixer, pads
+- [ ] Étape 2 : step sequencer et effets aux pads
+- [ ] Étape 3 : moteur génératif qui tourne pendant le contrôle de la MPC
+
+## Crédits
+
+`install/oxi_one_upload.py` vient du SDK d'OXI Instruments (licence MIT, `install/LICENCE-SDK-OXI.txt`), sur
+lequel le firmware est bâti. La police de l'écran est la police X11 5x7, du domaine public.

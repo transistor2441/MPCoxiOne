@@ -1,0 +1,1123 @@
+-----------------------------------------------------------------------------------------------
+-- oxiOneMpc.lua
+--
+-- OXI ONE (MK1) avec le firmware "OXI ONE MPC" comme surface de controle de la MPC (MPC 3.11).
+-- Le firmware envoie ce qui est joue et affiche ce que ce script demande (voir proto.h) :
+-- pour changer le role d'un bouton, il suffit donc de modifier ce fichier.
+-----------------------------------------------------------------------------------------------
+
+------------------------------------- REGLAGES A MODIFIER -------------------------------------
+
+local settings = {
+    padLevel = 60,            -- luminosite des pads, 5 a 100 %
+    buttonLevel = 1,          -- luminosite des boutons, 0 a 7
+    contrast = 127,           -- luminosite de l'ecran, 0 a 127
+    acceleration = 2,         -- encodeurs : 0 = aucune, 3 = forte
+    sceneColumn = false,      -- true : la 16e colonne lance les scenes des le demarrage
+    selectOnLaunch = false,   -- true : lancer un clip selectionne aussi sa piste
+    padVelocity = 100,        -- page Pads : velocite (Shift tenu = 127)
+    qlinkColumns = true,      -- true : memes groupes de 4 Q-Links que la MPC ; false : par lignes
+};
+
+----------------------------------------- CONSTANTS -------------------------------------------
+
+local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
+local scriptRevision = "1.0";
+local portIndex = 0;               -- seule ligne output= du .ini
+
+-- Protocole : garder identique a proto.h
+local protocolVersion = 1;
+local helloFresh = 64;
+local chScript, chDirect, chButtons = 15, 14, 13;
+local ccEncoder, ccHello = 16, 119;
+local sysexHead = string.char(0x7D, 0x4F, 0x58);
+local cmdAlive, cmdConfig, cmdPads, cmdButtons = 0x01, 0x02, 0x03, 0x04;
+local cmdText, cmdBar, cmdTransport, cmdPadRoute, cmdBye = 0x05, 0x06, 0x07, 0x08, 0x09;
+local solid, pulse, blink, fast = 0, 1, 2, 3;
+local txtHeader, txtInfo, txtTag, txtToast, txtName, txtValue = 0, 1, 2, 3, 4, 8;
+local padsPerMessage = 48;         -- 48 x 5 octets : sous la limite de 256 du firmware
+
+local columns, clipRows = 16, 6;
+local muteRow, stopRow = 6, 7;     -- lignes du bas (0 = en haut)
+local encoderCount = 4;
+
+-- button_t de controls.h
+local B = {
+    ARP = 0, SEQ4 = 1, LEFT = 2, END = 3, KEYBOARD = 4, SEQ3 = 5, UP = 6, INIT = 7,
+    ARRANGER = 8, SEQ2 = 9, DOWN = 10, SAVE = 11, BACK = 12, SEQ1 = 13, RIGHT = 14, LOAD = 15,
+    ENC1 = 16, SHIFT = 17, MOD = 18, COPY = 19, ENC2 = 20, STOP = 21, DIVISION = 22, PASTE = 23,
+    ENC3 = 24, PLAY = 25, LFO = 26, UNDO = 27, ENC4 = 28, REC = 29, STEP_CHORD = 30, RANDOM = 31,
+    MUTE = 32,
+};
+local buttonCount = 33;
+
+-- button_led_t de leds.h (seulement celles utilisees)
+local L = {
+    ARRANGER = 2, KEYBOARD = 4, SHIFT = 8, STOP = 9, SEQ1 = 10, REC = 11, PLAY = 12,
+    SEQ1_SEL = 16, MUTE = 19, CLEAR = 25, DUPLICATE = 26, PASTE = 27, COPY = 28,
+    MOD = 37, LEFT = 46, UP = 48, RIGHT = 50, DOWN = 52,
+};
+
+-- Etats des clips (api-reference.md, "Clip state values")
+local stEmpty, stReady, stWillPlay, stPlaying, stWillStop = 1, 2, 3, 4, 5;
+local stWillRecord, stRecording, stWillStopRecording = 6, 7, 8;
+local stWillOverdub, stOverdubbing, stWillStopOverdubbing = 9, 10, 11;
+
+local modeMain, modeMatrix, modePadMute = "Main Mode", "Clip Matrix", "Pad Mute";
+local noPopup = "No Popup";
+
+local fullArgb = 0xFFFFFF;
+local off = { 0, 0, 0 };
+local grey = { 26, 26, 26 };
+local white = { 110, 110, 110 };
+local red, dimRed = { 127, 0, 0 }, { 34, 0, 0 };
+local orange, green = { 127, 50, 0 }, { 0, 127, 0 };
+local yellow, dimYellow = { 127, 95, 0 }, { 34, 25, 0 };
+
+local timerMs = 30;
+local settleMs = 1000;             -- apres le chargement : laisser les ports et le projet se preparer
+
+------------------------------------- SHARED VARIABLES ----------------------------------------
+
+local aperture = nil;
+local ready, timerRunning = false, false;
+local page = "clips";              -- "clips" ou "pads"
+local encoderMode = "qlinks";      -- "qlinks" ou "mix"
+local qlinkBank = 0;
+local sceneColumn = false;
+local held = {};                   -- bouton -> true
+local used = {};                   -- bouton tenu qui a deja servi avec un pad
+local copyMode, pasteMode = "copy", "paste";
+local copySource = nil;            -- { clip = true, column, row } ou { row } (matrice globale)
+local queuedMutes = {};            -- piste -> true, appliques en relachant Mute
+
+local parts = {};                  -- cle -> fonction qui redessine cette partie
+local padCache, buttonCache, textCache = {}, {}, {};
+local barCache, transportCache, routeCache = {}, nil, nil;
+local pendingPads, pendingButtons = {}, {};
+local bound = {};                  -- groupe -> liste des proprietes ecoutees
+local mappedQLinks = {};           -- { cc, ... }
+
+----------------------------------------- FUNCTIONS -------------------------------------------
+
+-- Une fonction absente ou refusee par la MPC ne doit pas arreter le reste
+local function try(what, fn, ...)
+    local ok, result = pcall(fn, ...);
+    if not ok then
+        print(deviceName .. ": " .. what .. ": " .. tostring(result));
+        return nil;
+    end
+    return result;
+end
+
+-- Les etats peuvent etre des booleens ou des nombres, et 0 est "vrai" en Lua
+local function truthy(v)
+    return not (v == nil or v == false or v == 0);
+end
+
+local function clamp(v, low, high)
+    if v < low then return low; end
+    if v > high then return high; end
+    return v;
+end
+
+local function int(v)
+    return math.floor((tonumber(v) or 0) + 0.5);
+end
+
+-- Envoi vers l'OXI -----------------------------------------------------------------------------
+
+local function send(cmd, data)
+    oxiOneMpc.midiOut.SendMIDISysex(sysexHead .. string.char(cmd) .. (data or ""), portIndex);
+end
+
+-- L'ecran de l'OXI ne connait que l'ASCII : enlever les accents courants
+local accents = {
+    ["\u{E0}"] = "a", ["\u{E2}"] = "a", ["\u{E4}"] = "a", ["\u{E7}"] = "c", ["\u{E8}"] = "e",
+    ["\u{E9}"] = "e", ["\u{EA}"] = "e", ["\u{EB}"] = "e", ["\u{EE}"] = "i", ["\u{EF}"] = "i",
+    ["\u{F4}"] = "o", ["\u{F6}"] = "o", ["\u{F9}"] = "u", ["\u{FB}"] = "u", ["\u{FC}"] = "u",
+    ["\u{C0}"] = "A", ["\u{C7}"] = "C", ["\u{C8}"] = "E", ["\u{C9}"] = "E", ["\u{CA}"] = "E",
+    ["\u{221E}"] = "inf",
+};
+
+local function ascii(s, length)
+    s = tostring(s or ""):gsub("[\xC2-\xF4][\x80-\xBF]+", function(c) return accents[c] or "?"; end);
+    s = s:gsub("[^\x20-\x7E]", "?");
+    return s:sub(1, length);
+end
+
+local function setText(field, s, length)
+    s = ascii(s, length);
+    if textCache[field] ~= s then
+        textCache[field] = s;
+        send(cmdText, string.char(field) .. s);
+    end
+end
+
+local function toast(s)
+    send(cmdText, string.char(txtToast) .. ascii(s, 25));
+end
+
+local function setPad(column, row, colour, mode)
+    local note = row * columns + column;
+    local spec = string.char(note, mode or solid, colour[1], colour[2], colour[3]);
+    if padCache[note] ~= spec then
+        padCache[note] = spec;
+        pendingPads[#pendingPads + 1] = spec;
+    end
+end
+
+-- mode : 0 eteint, 1 allume, 2 clignote, 3 clignote vite ; ou un booleen
+local function setButton(led, mode)
+    if type(mode) == "boolean" then mode = mode and 1 or 0; end
+    if buttonCache[led] ~= mode then
+        buttonCache[led] = mode;
+        pendingButtons[#pendingButtons + 1] = string.char(led, mode);
+    end
+end
+
+local function flush()
+    for first = 1, #pendingPads, padsPerMessage do
+        send(cmdPads, table.concat(pendingPads, "", first, math.min(first + padsPerMessage - 1, #pendingPads)));
+    end
+    if #pendingButtons > 0 then
+        send(cmdButtons, table.concat(pendingButtons));
+    end
+    pendingPads, pendingButtons = {}, {};
+end
+
+-- Dessin differe : les listeners notent la partie a redessiner, le timer dessine tout ensemble --
+
+local function wake()
+    if not timerRunning then
+        timerRunning = true;
+        oxiOneMpc.timer.Start(timerMs);
+    end
+end
+
+local function mark(key, fn)
+    parts[key] = fn;
+    wake();
+end
+
+local function unbind(group)
+    for _, property in ipairs(bound[group] or {}) do
+        try("stopListening", function() property:stopListening(deviceName); end);
+    end
+    bound[group] = {};
+end
+
+local function bind(group, property, key, fn)
+    if property == nil then return; end
+    property:listen(function() mark(key, fn); end, deviceName);
+    local list = bound[group];
+    list[#list + 1] = property;
+end
+
+-- Pistes et couleurs ---------------------------------------------------------------------------
+
+local function trackCount()
+    return mpc.tracks.normalTracks.Count.value;
+end
+
+local function gridColumns()
+    return sceneColumn and columns - 1 or columns;
+end
+
+local function trackIndexAt(column)
+    if column >= gridColumns() then return nil; end
+    local index = aperture.OriginX.value + column;
+    if index < 0 or index >= trackCount() then return nil; end
+    return index;
+end
+
+local function trackAt(column)
+    local index = trackIndexAt(column);
+    if index == nil then return nil; end
+    return mpc.tracks.normalTracks[index], index;
+end
+
+local function currentTrack()
+    local index = mpc.tracks.currentTrack.Index.value;
+    if index < 0 or index >= trackCount() then return nil; end
+    return mpc.tracks.normalTracks[index], index;
+end
+
+-- Couleur ARGB de la MPC -> 7 bits, avec un facteur de luminosite
+local function colourOf(argb, scale)
+    local c = int(argb) & fullArgb;
+    if c == 0 then c = 0x808080; end
+    return {
+        clamp(math.floor(((c >> 16) & 0xFF) / 2 * scale), 0, 127),
+        clamp(math.floor(((c >> 8) & 0xFF) / 2 * scale), 0, 127),
+        clamp(math.floor((c & 0xFF) / 2 * scale), 0, 127),
+    };
+end
+
+-- Clip ou scene : couleur et animation
+local function slotLook(slot, ready_)
+    local state = slot.State.value;
+    if state == stPlaying then return colourOf(slot.Colour.value, 1), pulse; end
+    if state == stWillPlay then return green, fast; end
+    if state == stWillStop then return colourOf(slot.Colour.value, 1), fast; end
+    if state == stRecording then return red, pulse; end
+    if state == stWillRecord or state == stWillStopRecording then return red, fast; end
+    if state == stOverdubbing then return orange, pulse; end
+    if state == stWillOverdub or state == stWillStopOverdubbing then return orange, fast; end
+    if state == stReady then
+        return colourOf(slot.Colour.value, slot.Selected.value and 0.75 or ready_), solid;
+    end
+    if state == stEmpty and slot.Selected.value then return grey, solid; end
+    return off, solid;
+end
+
+-- Page Clips -----------------------------------------------------------------------------------
+
+local function paintClip(column, row)
+    if page ~= "clips" or column >= gridColumns() then return; end
+    local clip = aperture.clipProperties[column][row];
+    if clip.IsArrangement.value then
+        setPad(column, row, off);
+        return;
+    end
+    local colour, mode = slotLook(clip, 0.45);
+    if copySource ~= nil and copySource.clip and copySource.column == aperture.OriginX.value + column
+        and copySource.row == aperture.OriginY.value + row then
+        colour, mode = white, blink;
+    end
+    setPad(column, row, colour, mode);
+end
+
+local function paintScene(row)
+    if page ~= "clips" or not sceneColumn then return; end
+    local scene = aperture.sceneProperties[row];
+    if scene.IsArrangement.value then
+        setPad(columns - 1, row, off);
+        return;
+    end
+    local colour, mode = slotLook(scene, 0.45);
+    if colour == off then colour = { 8, 8, 8 }; end
+    if copySource ~= nil and not copySource.clip and copySource.row == aperture.OriginY.value + row then
+        colour, mode = white, blink;
+    end
+    setPad(columns - 1, row, colour, mode);
+end
+
+-- Les deux lignes du bas changent de role avec Mute et Shift tenus
+local function paintTrack(column)
+    if page ~= "clips" then return; end
+    if column >= gridColumns() then
+        setPad(column, muteRow, grey);         -- tout demuter
+        setPad(column, stopRow, dimRed);       -- tout arreter
+        return;
+    end
+    local track, index = trackAt(column);
+    if track == nil then
+        setPad(column, muteRow, off);
+        setPad(column, stopRow, off);
+        return;
+    end
+    local muted = truthy(track.Mute.value);
+
+    if held[B.SHIFT] then
+        local selected = mpc.tracks.currentTrack.Index.value == index;
+        setPad(column, muteRow, selected and white or colourOf(track.Colour.value, 0.4));
+        setPad(column, stopRow, truthy(track.RecArm.value) and red or dimRed);
+        return;
+    end
+    if queuedMutes[index] then
+        setPad(column, muteRow, muted and colourOf(track.Colour.value, 1) or white, fast);
+    else
+        setPad(column, muteRow, colourOf(track.Colour.value, muted and 0.2 or 0.8));
+    end
+    if held[B.MUTE] then
+        setPad(column, stopRow, truthy(track.Solo.value) and yellow or dimYellow);
+        return;
+    end
+    local state = aperture.trackProperties[column].State.value;
+    if state == stWillStop then
+        setPad(column, stopRow, red, fast);
+    elseif state >= stWillPlay then
+        setPad(column, stopRow, { 80, 0, 0 });
+    else
+        setPad(column, stopRow, { 14, 14, 14 });
+    end
+end
+
+-- Page Pads : les 128 pads de la MPC, banques A-D en bas et E-H en haut ------------------------
+
+local function virtualPad(column, row)
+    local bank = (row < 4 and 4 or 0) + column // 4;
+    return bank * 16 + (3 - row % 4) * 4 + column % 4;
+end
+
+local function paintVirtual(column, row)
+    if page ~= "pads" then return; end
+    local argb = int(mpc.controlSurface.pads.virtual[virtualPad(column, row)].Colour.value) & fullArgb;
+    setPad(column, row, argb == 0 and off or colourOf(argb, 0.7));
+end
+
+-- Ecran et boutons -----------------------------------------------------------------------------
+
+local function paintHeader()
+    if page == "pads" then
+        setText(txtHeader, mpc.engineMode.CurrentMode.value == modePadMute and "PADS: MUTES" or "PADS A-H", 16);
+    else
+        local x, y = aperture.OriginX.value, aperture.OriginY.value;
+        setText(txtHeader, string.format("P%d-%d L%d-%d", x + 1, x + gridColumns(), y, y + clipRows - 1), 16);
+    end
+    setText(txtInfo, mpc.tracks.currentTrack.Name.value, 21);
+    setText(txtTag, encoderMode == "mix" and "MIX" or "Q" .. (qlinkBank + 1), 3);
+end
+
+local function paintTransport()
+    local record = math.max(int(mpc.sequencer.RecordState.value), int(mpc.sequencer.OverdubState.value));
+    local bpm = clamp(int(mpc.project.BPM.value * 10), 0, 9999);
+    local spec = string.char(truthy(mpc.sequencer.Playing.value) and 1 or 0, clamp(record, 0, 2), bpm >> 7, bpm & 0x7F);
+    if spec ~= transportCache then
+        transportCache = spec;
+        send(cmdTransport, spec);
+    end
+end
+
+local function paintButtons()
+    local playing = truthy(mpc.sequencer.Playing.value);
+    local record = math.max(int(mpc.sequencer.RecordState.value), int(mpc.sequencer.OverdubState.value));
+    local clips = page == "clips";
+    setButton(L.PLAY, playing);
+    setButton(L.STOP, not playing);
+    setButton(L.REC, record >= 2 and 1 or record == 1 and 3 or 0);
+    setButton(L.SEQ1, clips);
+    setButton(L.SEQ1_SEL, clips);
+    setButton(L.KEYBOARD, not clips);
+    setButton(L.ARRANGER, clips and sceneColumn);
+    setButton(L.MOD, encoderMode == "mix");
+    setButton(L.SHIFT, held[B.SHIFT] == true);
+    setButton(L.MUTE, held[B.MUTE] == true or (not clips and mpc.engineMode.CurrentMode.value == modePadMute));
+    setButton(L.COPY, held[B.COPY] and copyMode == "copy" or copySource ~= nil and 2 or false);
+    setButton(L.DUPLICATE, held[B.COPY] == true and copyMode == "duplicate");
+    setButton(L.PASTE, held[B.PASTE] == true and pasteMode == "paste");
+    setButton(L.CLEAR, held[B.PASTE] == true and pasteMode == "clear");
+    setButton(L.UP, clips and truthy(aperture.CanMoveUp.value));
+    setButton(L.DOWN, clips and truthy(aperture.CanMoveDown.value));
+    setButton(L.LEFT, not clips or truthy(aperture.CanMoveLeft.value));
+    setButton(L.RIGHT, not clips or aperture.OriginX.value + gridColumns() < trackCount());
+end
+
+-- Encodeurs ------------------------------------------------------------------------------------
+
+-- La MPC numerote ses Q-Links depuis le bas : la premiere colonne de 4 est 12, 8, 4, 0
+local function qlinkIndex(encoder)
+    if mpc.controlSurface.qlinks.GetNumQLinks() < 16 then
+        return qlinkBank * 4 + encoder;
+    end
+    if settings.qlinkColumns then
+        return 12 - 4 * encoder + qlinkBank;
+    end
+    return 12 - 4 * qlinkBank + encoder;
+end
+
+local mixNames = { "Volume", "Pan", "Send 1", "Send 2" };
+local mixProperties = { "Volume", "Pan", "Send1", "Send2" };
+
+local function mixText(encoder, track)
+    local value = track[mixProperties[encoder + 1]].value;
+    if encoder == 0 then
+        local db = track.VolumeDB.value;
+        return db <= -100 and "-inf dB" or string.format("%.1f dB", db);
+    elseif encoder == 1 then
+        local pan = int((value - 0.5) * 100);
+        return pan == 0 and "Centre" or pan < 0 and "G " .. -pan or "D " .. pan;
+    end
+    return int(value * 100) .. " %";
+end
+
+local function setBar(encoder, value)
+    value = clamp(int(value), 0, 127);
+    if barCache[encoder] ~= value then
+        barCache[encoder] = value;
+        send(cmdBar, string.char(encoder, value));
+    end
+end
+
+local function paintEncoder(encoder)
+    local name, value, bar = "", "", 0;
+    if encoderMode == "mix" then
+        local track = currentTrack();
+        if track ~= nil then
+            name, value = mixNames[encoder + 1], mixText(encoder, track);
+            bar = track[mixProperties[encoder + 1]].value * 127;
+        end
+    else
+        local index = qlinkIndex(encoder);
+        if index < mpc.controlSurface.qlinks.GetNumQLinks() then
+            local q = mpc.controlSurface.qlinks[index];
+            name, value = q.TargetName.value, q.ValueString.value;
+            if name ~= "" then bar = q.GetPosition(); end
+        end
+    end
+    setText(txtName + encoder, name, 12);
+    setText(txtValue + encoder, value, 12);
+    setBar(encoder, bar);
+end
+
+local function paintEncoders()
+    for encoder = 0, encoderCount - 1 do
+        try("encoder", paintEncoder, encoder);
+    end
+end
+
+-- Q-Links : la MPC recoit les CC directement (latence minimale). Mixer : le script s'en occupe.
+local function routeEncoders(on)
+    local qlinks = oxiOneMpc.mappings.controlSurface.qlinks;
+    for _, cc in ipairs(mappedQLinks) do
+        qlinks.RemoveInfiniteCCToQLink(chScript, cc);
+    end
+    mappedQLinks = {};
+    for encoder = 0, encoderCount - 1 do
+        oxiOneMpc.mappings.script.RemoveCCToScript(chScript, ccEncoder + encoder);
+    end
+    if not on then return; end
+    local count = mpc.controlSurface.qlinks.GetNumQLinks();
+    for encoder = 0, encoderCount - 1 do
+        local cc, index = ccEncoder + encoder, qlinkIndex(encoder);
+        if encoderMode == "qlinks" and index < count then
+            qlinks.AddInfiniteCCToQLink(chScript, cc, index);
+            mappedQLinks[#mappedQLinks + 1] = cc;
+        else
+            oxiOneMpc.mappings.script.AddCCToScript(chScript, cc);
+        end
+    end
+end
+
+local function bindEncoders()
+    unbind("encoders");
+    for encoder = 0, encoderCount - 1 do
+        local key, fn = "encoder" .. encoder, function() try("encoder", paintEncoder, encoder); end;
+        if encoderMode == "mix" then
+            local track = currentTrack();
+            if track ~= nil then
+                bind("encoders", track[mixProperties[encoder + 1]], key, fn);
+                if encoder == 0 then bind("encoders", track.VolumeDB, key, fn); end
+            end
+        else
+            local index = qlinkIndex(encoder);
+            if index < mpc.controlSurface.qlinks.GetNumQLinks() then
+                local q = mpc.controlSurface.qlinks[index];
+                bind("encoders", q.TargetName, key, fn);
+                bind("encoders", q.ValueString, key, fn);
+            end
+        end
+    end
+    mark("encoders", paintEncoders);
+end
+
+local function turnMix(encoder, steps)
+    local track = currentTrack();
+    if track == nil then return; end
+    local property = track[mixProperties[encoder + 1]];
+    local v = clamp(property.value + steps / 127, 0, 1);
+    if encoder == 1 and math.abs(v - 0.5) < 0.004 then v = 0.5; end
+    property.value = v;
+end
+
+-- Listeners ------------------------------------------------------------------------------------
+
+local function paintGrid()
+    if page == "pads" then
+        for column = 0, columns - 1 do
+            for row = 0, 7 do paintVirtual(column, row); end
+        end
+        return;
+    end
+    for column = 0, columns - 1 do
+        for row = 0, clipRows - 1 do paintClip(column, row); end
+        paintTrack(column);
+    end
+    for row = 0, clipRows - 1 do paintScene(row); end
+end
+
+local function paintTracks()
+    for column = 0, columns - 1 do paintTrack(column); end
+end
+
+local function refresh()
+    mark("grid", paintGrid);
+    mark("header", paintHeader);
+    mark("buttons", paintButtons);
+end
+
+local function bindTracks()
+    unbind("tracks");
+    if page ~= "clips" then return; end
+    for column = 0, gridColumns() - 1 do
+        local track = trackAt(column);
+        if track ~= nil then
+            local key, fn = "track" .. column, function() paintTrack(column); end;
+            for _, name in ipairs({ "Mute", "Solo", "RecArm", "Colour" }) do
+                bind("tracks", track[name], key, fn);
+            end
+        end
+    end
+end
+
+-- La fenetre ou la liste des pistes a change : les colonnes montrent d'autres pistes
+local function windowChanged()
+    bindTracks();
+    refresh();
+end
+
+local function bindGrid()
+    unbind("grid");
+    if page == "pads" then
+        for column = 0, columns - 1 do
+            for row = 0, 7 do
+                bind("grid", mpc.controlSurface.pads.virtual[virtualPad(column, row)].Colour,
+                    "pad" .. column .. "," .. row, function() paintVirtual(column, row); end);
+            end
+        end
+    else
+        for column = 0, gridColumns() - 1 do
+            for row = 0, clipRows - 1 do
+                local clip = aperture.clipProperties[column][row];
+                local key, fn = "clip" .. column .. "," .. row, function() paintClip(column, row); end;
+                bind("grid", clip.State, key, fn);
+                bind("grid", clip.Colour, key, fn);
+                bind("grid", clip.Selected, key, fn);
+            end
+            bind("grid", aperture.trackProperties[column].State, "track" .. column, function() paintTrack(column); end);
+        end
+        if sceneColumn then
+            for row = 0, clipRows - 1 do
+                local scene = aperture.sceneProperties[row];
+                local key, fn = "scene" .. row, function() paintScene(row); end;
+                bind("grid", scene.State, key, fn);
+                bind("grid", scene.Colour, key, fn);
+                bind("grid", scene.Selected, key, fn);
+            end
+        end
+    end
+    windowChanged();
+end
+
+local function currentTrackChanged()
+    if encoderMode == "mix" then bindEncoders(); end
+    if held[B.SHIFT] then mark("tracks", paintTracks); end
+    mark("header", paintHeader);
+end
+
+local function transportChanged()
+    paintTransport();
+    paintButtons();
+end
+
+local function modeChanged()
+    paintHeader();
+    paintButtons();
+end
+
+local function bindGlobal()
+    unbind("global");
+    bind("global", mpc.sequencer.Playing, "transport", transportChanged);
+    bind("global", mpc.sequencer.RecordState, "transport", transportChanged);
+    bind("global", mpc.sequencer.OverdubState, "transport", transportChanged);
+    bind("global", mpc.project.BPM, "transport", transportChanged);
+    bind("global", mpc.engineMode.CurrentMode, "mode", modeChanged);
+    bind("global", mpc.tracks.currentTrack.Name, "header", paintHeader);
+    bind("global", mpc.tracks.currentTrack.Index, "currentTrack", currentTrackChanged);
+    bind("global", mpc.tracks.normalTracks.Count, "window", windowChanged);
+    bind("global", aperture.OriginX, "window", windowChanged);
+    bind("global", aperture.OriginY, "window", windowChanged);
+    for _, name in ipairs({ "CanMoveUp", "CanMoveDown", "CanMoveLeft", "CanMoveRight" }) do
+        bind("global", aperture[name], "buttons", paintButtons);
+    end
+end
+
+-- Actions : clips ------------------------------------------------------------------------------
+
+local function clipName(clip, column)
+    local name = clip.Name.value;
+    local track = aperture.trackProperties[column].Name.value;
+    if name == nil or name == "" then return track; end
+    return name .. " / " .. track;
+end
+
+local function recordClip(column, row)
+    local track, index = trackAt(column);
+    if mpc.engineMode.CurrentPopup.value ~= noPopup then
+        toast("Ferme d'abord la fenetre");
+        return;
+    end
+    track.RecArm.value = true;
+    aperture.SelectClip(column, row);
+    aperture.SelectTrack(column);
+    if held[B.SHIFT] then
+        if not truthy(mpc.sequencer.RecordState.value) then mpc.sequencer.Record(); end
+        toast("Rec: piste " .. index + 1);
+    else
+        if not truthy(mpc.sequencer.OverdubState.value) then mpc.sequencer.Overdub(); end
+        toast("Overdub: piste " .. index + 1);
+    end
+    aperture.TriggerClip(column, row);
+end
+
+local function copyClip(column, row)
+    local clip = aperture.clipProperties[column][row];
+    if clip.State.value < stReady then
+        toast("Pas de clip ici");
+        return;
+    end
+    local from, x = aperture.ToGlobalRow(row), aperture.ToGlobalColumn(column);
+    if copyMode == "duplicate" then
+        for to = from + 1, mpc.clipMatrix.GetRows() - 1 do
+            if not mpc.clipMatrix.HasClip(x, to) then
+                mpc.clipMatrix.CopyClip(x, from, x, to);
+                toast("Duplique en ligne " .. to);
+                return;
+            end
+        end
+        toast("Pas de place dessous");
+        return;
+    end
+    copySource = { clip = true, column = x, row = from };
+    toast("Copie: " .. clipName(clip, column));
+end
+
+local function pasteClip(column, row)
+    local x, y = aperture.ToGlobalColumn(column), aperture.ToGlobalRow(row);
+    if pasteMode == "clear" then
+        if mpc.clipMatrix.HasClip(x, y) then
+            mpc.clipMatrix.DeleteClip(x, y);
+            toast("Clip efface (Undo: retour)");
+        end
+        return;
+    end
+    if copySource == nil or not copySource.clip then
+        toast("Copie d'abord un clip");
+        return;
+    end
+    local tracks = mpc.tracks.normalTracks;
+    if copySource.column >= trackCount() or not mpc.clipMatrix.HasClip(copySource.column, copySource.row) then
+        copySource = nil;
+        toast("Le clip copie n'existe plus");
+        return;
+    end
+    if tracks[copySource.column].Type.value ~= tracks[x].Type.value then
+        toast("Pistes de types differents");
+        return;
+    end
+    if copySource.column ~= x or copySource.row ~= y then
+        mpc.clipMatrix.CopyClip(copySource.column, copySource.row, x, y);
+        toast("Colle");
+    end
+end
+
+local function clipPad(column, row)
+    local clip = aperture.clipProperties[column][row];
+    if clip.IsArrangement.value or trackAt(column) == nil then return; end
+    if held[B.REC] then
+        used[B.REC] = true;
+        recordClip(column, row);
+    elseif held[B.COPY] then
+        used[B.COPY] = true;
+        copyClip(column, row);
+        refresh();
+    elseif held[B.PASTE] then
+        pasteClip(column, row);
+        refresh();
+    elseif held[B.SHIFT] then
+        if clip.State.value == stEmpty then
+            mpc.clipMatrix.CreateClip(aperture.ToGlobalColumn(column), aperture.ToGlobalRow(row));
+            toast("Nouveau clip");
+        else
+            toast(clipName(clip, column));
+        end
+        aperture.SelectClip(column, row);
+        aperture.SelectTrack(column);
+    else
+        if settings.selectOnLaunch then
+            aperture.SelectClip(column, row);
+            aperture.SelectTrack(column);
+        end
+        aperture.TriggerClip(column, row);
+        if clip.State.value >= stReady then toast(clipName(clip, column)); end
+    end
+end
+
+local function scenePad(row)
+    local scene = aperture.sceneProperties[row];
+    if scene.IsArrangement.value then return; end
+    local y = aperture.ToGlobalRow(row);
+    if held[B.COPY] then
+        used[B.COPY] = true;
+        copySource = { row = y };
+        toast("Scene " .. y .. " copiee");
+        refresh();
+    elseif held[B.PASTE] then
+        if pasteMode == "clear" then
+            toast("Efface clip par clip");
+        elseif copySource == nil or copySource.clip then
+            toast("Copie d'abord une scene");
+        elseif copySource.row ~= y then
+            mpc.clipMatrix.CopyRow(copySource.row, y);
+            toast("Scene collee");
+        end
+        refresh();
+    elseif held[B.SHIFT] then
+        mpc.clipMatrix.InsertRowAndCapture(y);
+        toast("Clips captures: scene " .. y);
+    else
+        aperture.TriggerRow(row);
+        local name = scene.Name.value;
+        toast(name ~= nil and name ~= "" and name or "Scene " .. y);
+    end
+end
+
+local function stopAll()
+    mpc.clipMatrix.StopAllClips();
+    toast("Tous les clips: stop");
+end
+
+local function trackPad(column, row)
+    if column >= gridColumns() then
+        if row == stopRow then
+            stopAll();
+        else
+            for index = 0, trackCount() - 1 do
+                local track = mpc.tracks.normalTracks[index];
+                if truthy(track.Mute.value) then track.Mute.value = false; end
+            end
+            toast("Toutes les pistes actives");
+        end
+        return;
+    end
+    local track, index = trackAt(column);
+    if track == nil then return; end
+    if row == muteRow then
+        if held[B.SHIFT] then
+            aperture.SelectTrack(column);
+        elseif held[B.MUTE] then
+            queuedMutes[index] = not queuedMutes[index] or nil;
+            paintTrack(column);
+            wake();
+        else
+            track.Mute.value = not truthy(track.Mute.value);
+        end
+    elseif held[B.SHIFT] then
+        track.RecArm.value = not truthy(track.RecArm.value);
+    elseif held[B.MUTE] then
+        track.Solo.value = not truthy(track.Solo.value);
+    else
+        aperture.StopClipsOnTrack(column);
+    end
+end
+
+local function applyQueuedMutes()
+    local count = trackCount();
+    for index in pairs(queuedMutes) do
+        if index < count then
+            local track = mpc.tracks.normalTracks[index];
+            track.Mute.value = not truthy(track.Mute.value);
+        end
+    end
+    queuedMutes = {};
+end
+
+-- Actions : navigation et pages ----------------------------------------------------------------
+
+-- Pas a pas : les fonctions Bank... ne bougent pas toujours quand la place manque
+local function moveWindow(direction)
+    if page == "pads" then
+        if direction == "LEFT" then mpc.tracks.currentTrack.Previous(); end
+        if direction == "RIGHT" then mpc.tracks.currentTrack.Next(); end
+        return;
+    end
+    local vertical = direction == "UP" or direction == "DOWN";
+    local steps = not held[B.SHIFT] and 1 or vertical and clipRows or gridColumns();
+    for _ = 1, steps do
+        if direction == "LEFT" and truthy(aperture.CanMoveLeft.value) then
+            aperture.MoveLeft(1);
+        elseif direction == "RIGHT" and aperture.OriginX.value + gridColumns() < trackCount() then
+            aperture.MoveRight(1);
+        elseif direction == "UP" and truthy(aperture.CanMoveUp.value) and aperture.OriginY.value > 1 then
+            aperture.MoveUp(1);
+        elseif direction == "DOWN" and truthy(aperture.CanMoveDown.value) then
+            aperture.MoveDown(1);
+        end
+    end
+    mark("window", windowChanged);
+end
+
+local function sendRoute()
+    local spec = string.char(page == "pads" and 1 or 0, clamp(settings.padVelocity, 1, 127));
+    if spec ~= routeCache then
+        routeCache = spec;
+        send(cmdPadRoute, spec);
+    end
+end
+
+local function setPage(newPage)
+    if page == newPage then return; end
+    page = newPage;
+    sendRoute();
+    bindGrid();
+end
+
+local function toggleSceneColumn()
+    if page ~= "clips" then return; end
+    sceneColumn = not sceneColumn;
+    aperture.SetColumns(gridColumns());
+    bindGrid();
+    toast(sceneColumn and "Colonne 16: scenes" or "16 pistes");
+end
+
+local function setEncoders(mode, bank)
+    encoderMode, qlinkBank = mode, bank;
+    routeEncoders(true);
+    bindEncoders();
+    mark("header", paintHeader);
+    mark("buttons", paintButtons);
+end
+
+local function stopPressed()
+    if held[B.SHIFT] then
+        stopAll();
+    elseif truthy(mpc.sequencer.Playing.value) then
+        mpc.sequencer.Stop();
+    else
+        mpc.sequencer.JumpToBeginning();
+        toast("Retour au debut");
+    end
+end
+
+local recordShift = false;         -- Shift tenu au moment ou Rec a ete enfonce
+
+local function recordReleased()
+    if truthy(mpc.sequencer.RecordState.value) or truthy(mpc.sequencer.OverdubState.value) then
+        mpc.sequencer.RecordOff();
+    elseif recordShift then
+        mpc.sequencer.Record();
+    else
+        mpc.sequencer.Overdub();
+    end
+end
+
+local pressed = {
+    [B.PLAY] = function()
+        if held[B.SHIFT] then mpc.controlSurface.tapTempo.Press(); else mpc.sequencer.TogglePlay(); end
+    end,
+    [B.STOP] = stopPressed,
+    [B.UNDO] = function()
+        if held[B.SHIFT] then mpc.commandManager.Redo(); toast("Redo");
+        else mpc.commandManager.Undo(); toast("Undo"); end
+    end,
+    [B.REC] = function() recordShift = held[B.SHIFT] == true; end,
+    [B.SAVE] = function() mpc.engineMode.RequestModeChange("Save"); end,
+    [B.LOAD] = function() mpc.engineMode.RequestModeChange("Browser"); end,
+    [B.BACK] = function()
+        local matrix = mpc.engineMode.CurrentMode.value == modeMatrix;
+        mpc.engineMode.RequestModeChange(matrix and modeMain or modeMatrix);
+    end,
+    [B.SEQ1] = function() setPage("clips"); end,
+    [B.SEQ2] = function() toast("Steps: etape 2"); end,
+    [B.SEQ3] = function() toast("Effets: etape 2"); end,
+    [B.SEQ4] = function() toast("Generatif: etape 3"); end,
+    [B.KEYBOARD] = function() setPage(page == "pads" and "clips" or "pads"); end,
+    [B.ARRANGER] = toggleSceneColumn,
+    [B.MOD] = function() setEncoders(encoderMode == "mix" and "qlinks" or "mix", qlinkBank); end,
+    [B.ENC1] = function() setEncoders("qlinks", 0); end,
+    [B.ENC2] = function() setEncoders("qlinks", 1); end,
+    [B.ENC3] = function() setEncoders("qlinks", 2); end,
+    [B.ENC4] = function() setEncoders("qlinks", 3); end,
+    [B.COPY] = function() copyMode = held[B.SHIFT] and "duplicate" or "copy"; end,
+    [B.PASTE] = function() pasteMode = held[B.SHIFT] and "clear" or "paste"; end,
+    [B.SHIFT] = function() oxiOneMpc.mappings.controlSurface.qlinks.SetQLinkFineAdjust(true); end,
+    [B.MUTE] = function()
+        if page == "pads" then
+            local muting = mpc.engineMode.CurrentMode.value == modePadMute;
+            mpc.engineMode.RequestModeChange(muting and modeMain or modePadMute);
+        end
+    end,
+};
+
+local arrows = { [B.LEFT] = "LEFT", [B.RIGHT] = "RIGHT", [B.UP] = "UP", [B.DOWN] = "DOWN" };
+
+local released = {
+    [B.SHIFT] = function() oxiOneMpc.mappings.controlSurface.qlinks.SetQLinkFineAdjust(false); end,
+    [B.MUTE] = applyQueuedMutes,
+    [B.COPY] = function()              -- Copy seul : oublier la copie
+        if not used[B.COPY] and copySource ~= nil then
+            copySource = nil;
+            toast("Copie annulee");
+            refresh();
+        end
+    end,
+    [B.REC] = function() if not used[B.REC] then recordReleased(); end end,
+};
+
+local function modifiersChanged()
+    mark("tracks", paintTracks);
+    mark("buttons", paintButtons);
+end
+
+-- Etat complet ---------------------------------------------------------------------------------
+
+local function sendEverything()
+    padCache, buttonCache, textCache, barCache = {}, {}, {}, {};
+    transportCache, routeCache = nil, nil;
+    pendingPads, pendingButtons = {}, {};
+    -- La configuration d'abord : elle dit a l'OXI qu'un envoi complet commence
+    send(cmdAlive, string.char(protocolVersion));
+    send(cmdConfig, string.char(clamp(settings.padLevel, 5, 100), clamp(settings.buttonLevel, 0, 7),
+        clamp(settings.contrast, 0, 127), clamp(settings.acceleration, 0, 3)));
+    sendRoute();
+    mark("transport", transportChanged);
+    mark("encoders", paintEncoders);
+    refresh();
+end
+
+local function hello(value)
+    if value % helloFresh ~= protocolVersion then
+        send(cmdAlive, string.char(protocolVersion));      -- l'OXI affiche "Versions differentes"
+        return;
+    end
+    if value >= helloFresh then
+        held, used, queuedMutes = {}, {}, {};
+        sendEverything();
+    else
+        send(cmdAlive, string.char(protocolVersion));
+    end
+end
+
+local function setUp()
+    ready = true;
+    -- Une fenetre a nous sur la matrice, toujours sur les pistes normales ; la ligne 0 est l'arrangement
+    aperture.SetFollowsTUI(false);
+    aperture.SetFollowsTUIActiveMatrix(false);
+    aperture.ActiveMatrix.value = "Normal";
+    aperture.SetColumns(gridColumns());
+    aperture.SetRows(clipRows);
+    aperture.SetMinY(1);
+    if aperture.OriginY.value < 1 then aperture.MoveToRow(1); end
+    aperture.SetLabel("OXI");
+    aperture.Show();
+
+    routeEncoders(true);
+    bindGlobal();
+    bindGrid();
+    bindEncoders();
+    sendEverything();
+    print(deviceName .. ": revision " .. scriptRevision);
+    mpc.ui.ShowTUIFeedback("OXI ONE", "Script " .. scriptRevision);
+end
+
+local function resetState()
+    aperture = oxiOneMpc.clipMatrixAperture;
+    ready, timerRunning = false, false;
+    page, encoderMode, qlinkBank = "clips", "qlinks", 0;
+    sceneColumn = settings.sceneColumn;
+    held, used, queuedMutes, copySource = {}, {}, {}, nil;
+    parts, bound, mappedQLinks = {}, {}, {};
+    padCache, buttonCache, textCache, barCache = {}, {}, {}, {};
+    transportCache, routeCache = nil, nil;
+    pendingPads, pendingButtons = {}, {};
+end
+
+--------------------------- REQUIRED FUNCTIONS -------------------------
+---------------------------- Called from MPC ---------------------------
+
+function oxiOneMpc.HandleMIDINoteOn(channel, note, velocity)
+    if not ready then return; end
+    if channel == chButtons then
+        local arrow = arrows[note];
+        if arrow ~= nil then
+            moveWindow(arrow);
+            return;
+        end
+        held[note] = true;
+        used[note] = nil;
+        if pressed[note] ~= nil then try("button " .. note, pressed[note]); end
+        modifiersChanged();
+    elseif channel == chScript and page == "clips" then
+        local column, row = note % columns, note // columns;
+        if row >= muteRow then
+            try("track pad", trackPad, column, row);
+        elseif column >= gridColumns() then
+            try("scene pad", scenePad, row);
+        else
+            try("clip pad", clipPad, column, row);
+        end
+    end
+end
+
+function oxiOneMpc.HandleMIDINoteOff(channel, note, velocity)
+    if not ready or channel ~= chButtons or not held[note] then return; end
+    if released[note] ~= nil then try("button " .. note, released[note]); end
+    held[note] = nil;
+    modifiersChanged();
+end
+
+function oxiOneMpc.HandleMIDICC(channel, cc, value)
+    if not ready or channel ~= chScript then return; end
+    if cc == ccHello then
+        hello(value);
+    elseif cc >= ccEncoder and cc < ccEncoder + encoderCount and encoderMode == "mix" then
+        try("mix", turnMix, cc - ccEncoder, (value < 64 and value or value - 128) / (held[B.SHIFT] and 4 or 1));
+    end
+end
+
+function oxiOneMpc.HandleMIDISysex(sysexChars)
+end
+
+function oxiOneMpc.HandleTimer()
+    if not ready then
+        oxiOneMpc.timer.Stop();
+        timerRunning = false;
+        setUp();
+    end
+    local todo = parts;
+    parts = {};
+    for key, fn in pairs(todo) do
+        try(key, fn);
+    end
+    flush();
+    if next(parts) == nil then
+        timerRunning = false;
+        oxiOneMpc.timer.Stop();     -- rien a faire : le prochain listener le relance
+    end
+end
+
+function oxiOneMpc.OnLoad()
+    resetState();
+    for note = 0, 127 do
+        oxiOneMpc.mappings.script.AddNoteToScript(chScript, note);
+        oxiOneMpc.mappings.pads.AddNoteToVirtualPad(chDirect, note, virtualPad(note % columns, note // columns));
+    end
+    for button = 0, buttonCount - 1 do
+        oxiOneMpc.mappings.script.AddNoteToScript(chButtons, button);
+    end
+    oxiOneMpc.mappings.script.AddCCToScript(chScript, ccHello);
+    timerRunning = true;
+    oxiOneMpc.timer.Start(settleMs);     -- la suite dans setUp
+end
+
+function oxiOneMpc.OnUnload()
+    oxiOneMpc.timer.Stop();
+    timerRunning = false;
+    for group in pairs(bound) do unbind(group); end
+    try("encoders", routeEncoders, false);
+    try("fine", oxiOneMpc.mappings.controlSurface.qlinks.SetQLinkFineAdjust, false);
+    for note = 0, 127 do
+        oxiOneMpc.mappings.script.RemoveNoteToScript(chScript, note);
+        oxiOneMpc.mappings.pads.RemoveNoteToVirtualPad(chDirect, note);
+    end
+    for button = 0, buttonCount - 1 do
+        oxiOneMpc.mappings.script.RemoveNoteToScript(chButtons, button);
+    end
+    oxiOneMpc.mappings.script.RemoveCCToScript(chScript, ccHello);
+    if ready then
+        aperture.Hide();
+        send(cmdBye);
+    end
+    ready = false;
+end

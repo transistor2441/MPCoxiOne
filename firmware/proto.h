@@ -1,0 +1,51 @@
+#ifndef PROTO_H
+#define PROTO_H
+/*
+ * Protocol between this firmware and oxiOneMpc.lua, the controller script on
+ * the MPC. Keep both files in step and raise PROTO_VERSION on any change that
+ * breaks the other side.
+ *
+ * OXI -> MPC: notes and CCs only, because the MPC hands SysEx to scripts as
+ * source text, which breaks on some bytes. Channels are zero-based.
+ */
+#define PROTO_VERSION       1
+
+#define CH_SCRIPT           15  /* pads for the script: note = y * 16 + x; also the CCs below */
+#define CH_DIRECT           14  /* pads mapped straight to the MPC's pads, same note numbers */
+#define CH_BUTTONS          13  /* function buttons: note = button_t, velocity 127 press, 64 auto-repeat */
+/* Channels 0-12 stay free for notes the OXI ONE will generate itself. */
+
+#define CC_ENCODER          16  /* 16-19, relative: 1-63 clockwise, 127-65 anti-clockwise */
+#define CC_HELLO            119 /* heartbeat: PROTO_VERSION, plus HELLO_FRESH if everything must be sent again */
+#define HELLO_FRESH         64
+
+/* MPC -> OXI: F0 7D 4F 58 <command> <data> F7, at most 256 bytes. */
+#define SYX_ID0             0x7D    /* the ID for non-commercial use */
+#define SYX_ID1             0x4F
+#define SYX_ID2             0x58
+#define SYX_HEAD            5       /* F0, the ID, the command */
+
+#define CMD_ALIVE           0x01    /* answer to the heartbeat: <version> */
+#define CMD_CONFIG          0x02    /* <pad level %> <button LEDs 0-7> <contrast 0-127> <encoder acceleration 0-3> */
+#define CMD_PADS            0x03    /* n x <note> <mode> <r> <g> <b> */
+#define CMD_BUTTONS         0x04    /* n x <button_led_t> <mode> */
+#define CMD_TEXT            0x05    /* <field> <ASCII...> */
+#define CMD_BAR             0x06    /* <encoder> <0-127>, 0-127 = bar; an empty name hides it */
+#define CMD_TRANSPORT       0x07    /* <playing> <record: 0 off, 1 primed, 2 on> <BPM x 10, 14 bits, high first> */
+#define CMD_PAD_ROUTE       0x08    /* <0 script, 1 direct> <velocity for direct> */
+#define CMD_BYE             0x09    /* the script is being unloaded */
+
+enum { MODE_SOLID, MODE_PULSE, MODE_BLINK, MODE_FAST, MODE_COUNT };
+
+enum {
+    TXT_HEADER,         /* 16 characters */
+    TXT_INFO,           /* 21 */
+    TXT_TAG,            /* 3 */
+    TXT_TOAST,          /* 25, shown for a moment instead of the info line */
+    TXT_ENC_NAME,       /* 4 fields, 12 */
+    TXT_ENC_VALUE = TXT_ENC_NAME + 4,   /* 4 fields, 12 */
+    TXT_COUNT = TXT_ENC_VALUE + 4,
+};
+#define TEXT_MAX            25
+
+#endif
