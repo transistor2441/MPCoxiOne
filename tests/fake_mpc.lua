@@ -87,7 +87,19 @@ local function clipState(c, r)
     return clip and clip.state or 1;
 end
 
-local tap = {};
+-- The MPC's step buttons: the last hit pad, one bar; the lights follow after 90 ms, each call costs 3 ms
+local seq = { pad = 1, bar = 0, notes = {}, changed = -1000, shown = {}, calls = 0, selected = { 0, 1 }, bars = 2, position = 0 };
+M.seq = seq;
+local function noteKey(pad, bar, step) return seq.selected[1] .. ":" .. seq.selected[2] .. ":" .. pad .. ":" .. bar .. ":" .. step; end
+M.noteKey = noteKey;
+local function touchSeq() seq.changed = M.now or 0; end
+local function slow(fn) return function(...) assert(model.popup == "No Popup", "native call under a popup"); seq.calls = seq.calls + 1; return fn(...); end end
+local function latch()
+    if (M.now or 0) - seq.changed >= 90 then
+        for i = 1, 16 do seq.shown[i] = seq.notes[noteKey(seq.pad, seq.bar, i)] == true; end
+    end
+end
+M.latch = latch;
 local ap = {};
 local function moveX(d) model.ox = math.max(0, math.min(128 - model.cols, model.ox + d)); end
 local function moveY(d) model.oy = math.max(1, model.minY, math.min(gridRows - model.rows, model.oy + d)); end
@@ -221,7 +233,7 @@ local function build(device)
             OverdubState = prop("OverdubState", function() return model.dub; end),
             TogglePlay = call("TogglePlay", function() model.playing = not model.playing; end), Stop = call("Stop", function() model.playing = false; model.rec, model.dub = 0, 0; end),
             JumpToBeginning = call("JumpToBeginning"), Record = call("Record", function() model.rec = model.playing and 2 or 1; end),
-            Overdub = call("Overdub", function() model.dub = model.playing and 2 or 1; end), RecordOff = call("RecordOff", function() model.rec, model.dub = 0, 0; end) }),
+            Overdub = call("Overdub", function() model.dub = model.playing and 2 or 1; end), PlayheadPosition = slow(function() return seq.position; end), RecordOff = call("RecordOff", function() model.rec, model.dub = 0, 0; end) }),
         project = strict("project", { BPM = prop("BPM", function() return model.bpm; end, function(v) model.bpm = v; end) }),
         tracks = strict("tracks", { normalTracks = normal, currentTrack = strict("currentTrack", {
             Name = prop("cur.Name", function() return cur() and cur().Name or ""; end), Index = prop("cur.Index", function() return model.cur; end),
@@ -240,12 +252,22 @@ local function build(device)
             HasClip = function(c, r) return r == 0 or clipAt(c, r) ~= nil; end, GetRows = function() return gridRows; end,
             DeleteClip = call("DeleteClip", function(c, r) model.clips[c .. "," .. r] = nil; end),
             CopyClip = call("CopyClip", function(a, b, c, d) local k = assert(clipAt(a, b)); model.clips[c .. "," .. d] = { state = 2, colour = k.colour, name = k.name }; end),
-            CopyRow = call("CopyRow"), ClipIsPlaying = function(c, r) if r == 0 then return model.arrange[c] == true; end; local k = clipAt(c, r); return k ~= nil and k.state == 4; end,
+            GetSelectedClipColumn = function() return seq.selected[1]; end, GetSelectedClipRow = function() return seq.selected[2]; end, CopyRow = call("CopyRow"), ClipIsPlaying = function(c, r) if r == 0 then return model.arrange[c] == true; end; local k = clipAt(c, r); return k ~= nil and k.state == 4; end,
             TriggerArrangeTrack = call("TriggerArrangeTrack", function(c)
                 assert(c >= 0 and c < #model.tracks, "no track"); model.arrange[c] = true;
                 for r = 1, gridRows - 1 do local k = clipAt(c, r); if k and k.state >= 3 then k.state = 2; end end
             end), InsertRowAndCapture = call("InsertRowAndCapture") }),
-        controlSurface = strict("controlSurface", { qlinks = q, tapTempo = strict("tapTempo", { Press = call("tapTempo.Press") }), pads = strict("pads", { virtual = virtual }) }),
+        controlSurface = strict("controlSurface", { qlinks = q, tapTempo = strict("tapTempo", { Press = call("tapTempo.Press") }), stepSeqNext = strict("stepSeqNext", { Press = slow(function() seq.bar = math.min(seq.bars - 1, seq.bar + 1); touchSeq(); end) }),
+            stepSeqPrev = strict("stepSeqPrev", { Press = slow(function() seq.bar = math.max(0, seq.bar - 1); touchSeq(); end) }),
+            stepSequencer = strict("stepSequencer", {
+                Tap = slow(function(i) assert(i >= 1 and i <= 16); local k = noteKey(seq.pad, seq.bar, i); seq.notes[k] = not seq.notes[k] or nil; touchSeq(); end),
+                LightRGBColour = slow(function(i) assert(i >= 1 and i <= 16);
+                    if model.playing and seq.position // 240 % 16 + 1 == i then return "{00ff00}"; end
+                    return seq.shown[i] and "{ff0000}" or "{ffffff}"; end) }),
+            pads = strict("pads", { virtual = virtual, CurrentBank = prop("CurrentBank", function() return model.bank; end, function(v) model.bank = v; end),
+                LastHitPad = slow(function() return seq.pad; end),
+                PressVirtual = slow(function(p, v) assert(p >= 1 and p <= 128 and v > 0 and v <= 1); assert(model.rec + model.dub == 0 or v > 0.5, "ghost note recorded"); assert(model.mode == "Main Mode" or model.mode == "Grid View", "pad pressed on screen " .. model.mode); if seq.ignoreVirtual then return; end; seq.pad = p; seq.heard = v; touchSeq(); end), ReleaseVirtual = slow(function() end),
+                Press = slow(function(p, v) assert(model.mode == "Main Mode" or model.mode == "Grid View", "pad pressed on screen " .. model.mode); if seq.deaf then return; end; seq.pad = model.bank * 16 + p; touchSeq(); end), Release = slow(function() end) }) }),
     });
 end
 
@@ -279,6 +301,8 @@ end
 
 function M.tick()
     M.now = M.now + 1;
-    if M.interval and M.now >= M.due then M.due = M.now + M.interval; oxiOneMpc.HandleTimer(); M.sync(); end
+    latch();
+    if model.playing then seq.position = (seq.position + 1.92) % 15360; end
+    if M.interval and M.now >= M.due then M.due = M.now + M.interval; local before = seq.calls; oxiOneMpc.HandleTimer(); M.sync(); M.worstTick = math.max(M.worstTick or 0, seq.calls - before); end
 end
 return M;

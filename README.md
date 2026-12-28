@@ -102,6 +102,30 @@ vue Lancement.
 Les 128 pads de la piste : banques A à D en bas, E à H en haut. Shift = vélocité 127. Mute ouvre l'écran
 Pad Mute de la MPC. Les flèches 16 et 64 changent de piste.
 
+### Page Steps (bouton 2)
+
+La grille du clip sélectionné : 8 pads de la MPC (le plus grave en bas) × 16 steps, une mesure à la fois. Les
+notes déjà présentes s'affichent dans la couleur du pad. La ligne bleutée est le pad choisi sur la MPC.
+
+| Geste | Effet |
+|---|---|
+| Pad | ajouter ou enlever la note |
+| Shift + pad | écouter et choisir ce pad de la MPC |
+| Flèches 16 / 64 (gauche, droite) | mesure précédente, suivante. À gauche sur la mesure 1 : recaler |
+| Flèches 48 / 32 (bas, haut) | 8 pads plus bas, plus haut ; avec Shift, 16 |
+| Bouton 2 | relire la grille |
+
+Un script ne peut pas lire directement les notes d'un clip. Il choisit donc chaque pad par une frappe presque
+muette, puis lit les lumières des 16 boutons de steps de la MPC : une à deux secondes pour 8 pads. Ensuite seul
+le pad choisi est relu en continu : après une modification faite ailleurs sur la MPC, appuie sur le bouton 2.
+
+- La MPC doit être sur l'écran Main ou Grid View ; l'OXI passe sur Main en ouvrant la page si besoin.
+- Pendant un enregistrement, la grille n'est pas relue et seul le pad choisi est modifiable.
+- Coupe **Full Level** sur la MPC, sinon les frappes de lecture pourraient s'entendre.
+- Les steps sont des doubles croches en 4/4. La MPC ne donne pas la longueur du clip : après la dernière mesure,
+  l'OXI affiche encore la dernière.
+- `readLevel`, en haut de `oxiOneMpc.lua`, règle la force des frappes de lecture.
+
 ### Encodeurs
 
 Tourner règle les Q-Links. Appuyer sur l'encodeur 1 à 4 choisit le groupe de Q-Links. Mod passe au
@@ -159,3 +183,8 @@ tests/run.sh $PWD/OXI-ONE-MK1-SDK      # gcc, pkg-config et liblua5.4-dev
 
 `install/oxi_one_upload.py` vient du SDK d'OXI Instruments (licence MIT, `install/LICENCE-SDK-OXI.txt`), sur
 lequel le firmware est bâti. La police de l'écran est la police X11 5x7, du domaine public.
+
+## Remerciements
+
+La page Steps s'appuie sur ce qu'ont mesuré et partagé [drj-io/MPC-Control](https://github.com/drj-io/MPC-Control)
+et [sd88me/MPC-ForceLink](https://github.com/sd88me/MPC-ForceLink), une Akai Force qui pilote une MPC Live III.

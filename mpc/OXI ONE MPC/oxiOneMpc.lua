@@ -20,13 +20,14 @@ local settings = {
     padVelocity = 100,        -- page Pads : velocite (Shift tenu = 127)
     showWindow = false,       -- true : cadre "OXI" sur l'ecran de la MPC. MPC 3.11.0 plante alors si le
                               -- script est recharge sans redemarrer la MPC
+    readLevel = 0.01,         -- page Steps : force (0 a 1) des frappes qui choisissent un pad pour le lire
     qlinkColumns = true,      -- true : memes groupes de 4 Q-Links que la MPC ; false : par lignes
 };
 
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.5";
+local scriptRevision = "1.6";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -58,7 +59,7 @@ local buttonCount = 33;
 -- button_led_t de leds.h (seulement celles utilisees)
 local L = {
     ARRANGER = 2, KEYBOARD = 4, SHIFT = 8, STOP = 9, SEQ1 = 10, REC = 11, PLAY = 12,
-    SEQ1_SEL = 16, MUTE = 19, CLEAR = 25, DUPLICATE = 26, PASTE = 27, COPY = 28,
+    SEQ1_SEL = 16, SEQ2 = 17, SEQ2_SEL = 18, MUTE = 19, CLEAR = 25, DUPLICATE = 26, PASTE = 27, COPY = 28,
     MOD = 37, LEFT = 46, UP = 48, RIGHT = 50, DOWN = 52,
 };
 
@@ -79,6 +80,7 @@ local orange, green = { 127, 50, 0 }, { 0, 127, 0 };
 local yellow, dimYellow = { 127, 95, 0 }, { 34, 25, 0 };
 
 local timerMs = 30;
+local stepTimerMs = 25;            -- page Steps
 local echoMs = 150;                -- apres avoir deplace la vue de la MPC : ignorer son propre echo
 local settleMs = 1000;             -- apres le chargement : laisser les ports et le projet se preparer
 
@@ -86,7 +88,7 @@ local settleMs = 1000;             -- apres le chargement : laisser les ports et
 
 local aperture = nil;
 local ready, timerRunning = false, false;
-local page = "clips";              -- "clips" ou "pads"
+local page = "clips";              -- "clips", "pads" ou "steps"
 local encoderMode = "qlinks";      -- "qlinks" ou "mix"
 local qlinkBank = 0;
 local launchView = settings.launchView;   -- garde quand l'OXI est rebranche
@@ -102,6 +104,7 @@ local parts = {};                  -- cle -> fonction qui redessine cette partie
 local padCache, buttonCache, textCache = {}, {}, {};
 local barCache, transportCache, routeCache = {}, nil, nil;
 local pendingPads, pendingButtons = {}, {};
+local late = {};                   -- fonctions definies plus bas
 local bound = {};                  -- groupe -> liste des proprietes ecoutees
 local mappedQLinks = {};           -- { cc, ... }
 local trackEncoders = {};          -- encodeur -> true : son Q-Link choisit la piste, le script s'en charge
@@ -200,7 +203,7 @@ end
 local function wake()
     if not timerRunning then
         timerRunning = true;
-        oxiOneMpc.timer.Start(timerMs);
+        oxiOneMpc.timer.Start(page == "steps" and stepTimerMs or timerMs);
     end
 end
 
@@ -395,19 +398,496 @@ local function paintVirtual(column, row)
     setPad(column, row, argb == 0 and off or colourOf(argb, 0.7));
 end
 
+-- Page Steps ------------------------------------------------------------------------------------
+--
+-- Un script ne peut pas lire les notes d'un clip. Mais les 16 boutons de steps de la MPC montrent
+-- celles d'un pad (le dernier frappe) sur une mesure, et leurs lumieres se lisent. La page balaie
+-- donc 8 pads : une frappe presque muette choisit le pad, puis les 16 lumieres sont lues.
+-- Merci a drj-io/MPC-Control et sd88me/MPC-ForceLink, qui ont mesure tout cela sur une Live III :
+-- une lecture prend 2 a 3 ms, les lumieres suivent en moins de 100 ms, et la lumiere verte est
+-- la tete de lecture, note ou pas.
+
+local steps = {
+    lanes = 8, count = 16,
+    first = 0,             -- premier pad affiche (0 = A01), en bas
+    bar = 0,               -- mesure affichee
+    mpcBar = 0,            -- mesure que montrent les boutons de la MPC, comptee depuis la mesure 1
+    lane = nil,            -- pad que montrent les boutons de la MPC (0-127)
+    home = nil,            -- pad choisi avant le balayage, a rendre a la fin
+    key = nil,             -- clip et piste affiches
+    cache = {},            -- cle -> pad * 1000 + mesure -> { [1..16] = true / false / nil si inconnu }
+    jobs = {},             -- travaux dans l'ordre : home, tap, read, back
+    waitUntil = nil,       -- les lumieres ne sont pas encore a jour avant cette heure
+    ticks = 0, cursor = 0, playColumn = nil,
+    pressesHome = 16,      -- Prev jusqu'a la mesure 1, a coup sur
+    settleLane = 100, settleTap = 50, settleBar = 80, settleHome = 500,       -- ms
+    readsPerTick = 6, greenTries = 10,
+};
+
+local emptyBeat, emptyStep, unsure = { 34, 34, 34 }, { 10, 10, 10 }, { 40, 30, 0 };
+local laneBeat, laneStep = { 24, 24, 60 }, { 10, 10, 36 };
+
+function steps.now()
+    return oxiOneMpc.timer.Now() & 0xFFFFFFFF;
+end
+
+function steps.wait(ms)
+    steps.waitUntil = (steps.now() + ms) & 0xFFFFFFFF;
+end
+
+function steps.waiting()
+    if steps.waitUntil == nil then return false; end
+    local left = (steps.waitUntil - steps.now()) & 0xFFFFFFFF;
+    if left == 0 or left > 0x7FFFFFFF then
+        steps.waitUntil = nil;
+        return false;
+    end
+    return true;
+end
+
+function steps.padName(pad)
+    return string.char(65 + pad // 16) .. string.format("%02d", pad % 16 + 1);
+end
+
+-- Les 16 steps connus d'un pad sur une mesure
+function steps.row(pad, bar)
+    local clip = steps.cache[steps.key];
+    if clip == nil then
+        clip = {};
+        steps.cache[steps.key] = clip;
+    end
+    local id = pad * 1000 + bar;
+    if clip[id] == nil then clip[id] = {}; end
+    return clip[id];
+end
+
+function steps.shown(pad)
+    return pad >= steps.first and pad < steps.first + steps.lanes;
+end
+
+function steps.paintCell(pad, step)
+    if page ~= "steps" or not steps.shown(pad) or steps.key == nil then return; end
+    local state = steps.row(pad, steps.bar)[step];
+    local playing = steps.playColumn == step;
+    local colour;
+    if state == true then
+        local argb = int(mpc.controlSurface.pads.virtual[pad].Colour.value) & fullArgb;
+        local track = currentTrack();
+        if argb == 0 and track ~= nil then argb = track.Colour.value; end
+        colour = playing and steps.live and white or colourOf(argb, 0.9);
+    elseif state == "?" then
+        colour = unsure;
+    elseif state == nil then
+        colour = off;
+    elseif playing then
+        colour = steps.live and { 60, 60, 60 } or { 20, 20, 20 };
+    elseif pad == steps.lane then
+        colour = step % 4 == 1 and laneBeat or laneStep;
+    else
+        colour = step % 4 == 1 and emptyBeat or emptyStep;
+    end
+    setPad(step - 1, steps.lanes - 1 - (pad - steps.first), colour);
+end
+
+function steps.paint()
+    for pad = steps.first, steps.first + steps.lanes - 1 do
+        for step = 1, steps.count do steps.paintCell(pad, step); end
+    end
+end
+
+function steps.paintLane(pad)
+    if pad == nil then return; end
+    for step = 1, steps.count do steps.paintCell(pad, step); end
+end
+
+function steps.recording()
+    return truthy(mpc.sequencer.RecordState.value) or truthy(mpc.sequencer.OverdubState.value);
+end
+
+-- Ailleurs que sur ces ecrans, une frappe de pad peut couper un son ou lancer un clip
+function steps.safeScreen()
+    local mode = mpc.engineMode.CurrentMode.value;
+    return mode == modeMain or mode == "Grid View";
+end
+
+function steps.selectedKey()
+    local matrix = mpc.clipMatrix;
+    return table.concat({ mpc.tracks.currentTrack.Index.value, int(matrix.GetSelectedClipColumn()),
+        int(matrix.GetSelectedClipRow()) }, ":");
+end
+
+-- Montrer un pad sur les boutons de steps de la MPC. Rend true quand c'est fait.
+function steps.ensureLane(pad, settle)
+    if steps.lane == pad then return true; end
+    if steps.recording() or not steps.safeScreen() then return nil; end     -- la frappe serait enregistree
+    local pads = mpc.controlSurface.pads;
+    pads.PressVirtual(pad + 1, settings.readLevel);
+    pads.ReleaseVirtual(pad + 1);
+    local before = steps.lane;
+    steps.lane = pad;
+    steps.wait(settle);
+    steps.paintLane(before);
+    steps.paintLane(pad);
+    mark("header", late.paintHeader);
+    return false;
+end
+
+function steps.ensureBar(bar)
+    if steps.mpcBar == bar then return true; end
+    local forward = bar > steps.mpcBar;
+    mpc.controlSurface[forward and "stepSeqNext" or "stepSeqPrev"].Press();
+    steps.mpcBar = steps.mpcBar + (forward and 1 or -1);
+    steps.wait(steps.settleBar);
+    return false;
+end
+
+-- La lumiere du step : true = note, false = vide, nil = verte (tete de lecture, note ou pas)
+function steps.light(step)
+    local hex = tostring(mpc.controlSurface.stepSequencer.LightRGBColour(step)):lower():match("%x%x%x%x%x%x");
+    if hex == "00ff00" then
+        steps.greenAt = steps.ticks;
+        return nil;
+    end
+    return hex ~= nil and hex ~= "ffffff" and hex ~= "000000";
+end
+
+function steps.read(pad, bar, step)
+    local light = steps.light(step);
+    local row = steps.row(pad, bar);
+    if light == nil then return false; end
+    if row[step] ~= light then
+        row[step] = light;
+        if bar == steps.bar then steps.paintCell(pad, step); end
+    end
+    return true;
+end
+
+-- Balayer les 8 pads affiches, celui deja choisi d'abord ; les frappes deja demandees restent
+function steps.scan()
+    local jobs = {};
+    for _, job in ipairs(steps.jobs) do
+        if job.kind == "tap" or job.kind == "home" then jobs[#jobs + 1] = job; end
+    end
+    if steps.home == nil then steps.home = steps.lane; end
+    if steps.lane ~= nil and steps.shown(steps.lane) then
+        jobs[#jobs + 1] = { kind = "read", pad = steps.lane, bar = steps.bar };
+    end
+    for pad = steps.first, steps.first + steps.lanes - 1 do
+        if pad ~= steps.lane then jobs[#jobs + 1] = { kind = "read", pad = pad, bar = steps.bar }; end
+    end
+    jobs[#jobs + 1] = { kind = "back" };
+    steps.jobs = jobs;
+    wake();
+end
+
+function steps.goHome()
+    table.insert(steps.jobs, 1, { kind = "home", left = steps.pressesHome });
+end
+
+function steps.runRead(job)
+    if job.todo == nil then
+        job.todo, job.tries = {}, 0;
+        for step = 1, steps.count do job.todo[step] = step; end
+    end
+    local left = {};
+    for i, step in ipairs(job.todo) do
+        if i > steps.readsPerTick then
+            left[#left + 1] = step;
+        elseif not steps.read(job.pad, job.bar, step) then
+            job.green = job.green or {};
+            job.green[#job.green + 1] = step;      -- la tete de lecture est dessus : y revenir
+        end
+    end
+    if #left == 0 and job.green ~= nil then
+        job.tries = job.tries + 1;
+        if job.tries <= steps.greenTries then
+            left, job.green = job.green, nil;
+        else
+            local row = steps.row(job.pad, job.bar);
+            for _, step in ipairs(job.green) do
+                if row[step] == nil then row[step] = "?"; end
+                if job.bar == steps.bar then steps.paintCell(job.pad, step); end
+            end
+        end
+    end
+    job.todo = left;
+    return #left == 0;
+end
+
+function steps.onPad(pad)
+    return int(mpc.controlSurface.pads.LastHitPad()) == pad + 1;
+end
+
+function steps.giveUp(job, why)
+    table.remove(steps.jobs, 1);
+    if job.kind == "tap" then                      -- rien n'a ete ecrit
+        steps.row(job.pad, job.bar)[job.step] = nil;
+        steps.paintCell(job.pad, job.step);
+        toast(why);
+    elseif not steps.warned then
+        toast(why);
+        steps.warned = true;
+    end
+end
+
+-- Une action par passage ; rend true tant qu'il y a du travail
+function steps.runJob()
+    local job = steps.jobs[1];
+    if job == nil then return false; end
+    if steps.waiting() then return true; end
+    if job.kind == "home" then
+        if job.left > 0 then
+            for _ = 1, math.min(4, job.left) do mpc.controlSurface.stepSeqPrev.Press(); end
+            job.left = job.left - 4;
+            return true;
+        end
+        steps.mpcBar = 0;
+        steps.wait(steps.settleHome);
+        table.remove(steps.jobs, 1);
+        return true;
+    end
+    if job.kind == "back" then
+        table.remove(steps.jobs, 1);
+        if steps.home ~= nil then steps.ensureLane(steps.home, steps.settleLane); end
+        steps.home = nil;
+        steps.compareBars();
+        return true;
+    end
+    local lane = steps.ensureLane(job.pad, job.kind == "tap" and steps.settleTap or steps.settleLane);
+    if lane == nil then
+        steps.giveUp(job, steps.recording() and "Stop Rec pour lire" or "MPC: ecran Main ou Grid");
+        return true;
+    end
+    if not lane or not steps.ensureBar(job.bar) then return true; end
+    -- Lire ou ecrire sur un autre pad que prevu serait pire que ne rien faire
+    if (job.kind == "tap" or job.todo == nil) and not steps.onPad(job.pad) then
+        if job.retried or steps.recording() or not steps.safeScreen() then
+            steps.lane = nil;
+            steps.giveUp(job, "Pad " .. steps.padName(job.pad) .. " non choisi");
+            return true;
+        end
+        job.retried = true;                        -- deuxieme essai, par la banque
+        local pads = mpc.controlSurface.pads;
+        pads.CurrentBank.value = job.pad // 16;
+        pads.Press(job.pad % 16 + 1, settings.readLevel);
+        pads.Release(job.pad % 16 + 1);
+        steps.wait(steps.settleLane);
+        return true;
+    end
+    if job.kind == "tap" then
+        table.remove(steps.jobs, 1);
+        mpc.controlSurface.stepSequencer.Tap(job.step);
+        steps.check = { pad = job.pad, bar = job.bar, step = job.step, at = steps.ticks + 6 };
+        steps.home = nil;                          -- le pad edite reste choisi
+        steps.wait(10);
+        return true;
+    end
+    if steps.runRead(job) then
+        table.remove(steps.jobs, 1);
+        if not steps.onPad(job.pad) then           -- un pad joue sur la MPC pendant la lecture
+            steps.lane = nil;
+            if not job.again then
+                table.insert(steps.jobs, 1, { kind = "read", pad = job.pad, bar = job.bar, again = true });
+            end
+        end
+    end
+    return true;
+end
+
+-- Next ne fait rien sur la derniere mesure du clip, et rien ne le dit au script
+function steps.compareBars()
+    if steps.bar == 0 or steps.compared == steps.bar then return; end
+    steps.compared = steps.bar;
+    local notes = 0;
+    for pad = steps.first, steps.first + steps.lanes - 1 do
+        local here, before = steps.row(pad, steps.bar), steps.row(pad, steps.bar - 1);
+        for step = 1, steps.count do
+            if here[step] ~= before[step] then return; end
+            if here[step] == true then notes = notes + 1; end
+        end
+    end
+    if notes > 0 then toast("Pareil que mes. " .. steps.bar .. ": fin ?"); end
+end
+
+function steps.reset(key)
+    steps.key = key;
+    steps.jobs, steps.check, steps.home, steps.compared = {}, nil, nil, nil;
+    steps.bar = 0;
+    steps.warned = false;
+    steps.goHome();
+    steps.scan();
+    mark("header", late.paintHeader);
+    mark("buttons", late.paintButtons);
+    steps.paint();
+end
+
+-- Ce qui a pu changer sur la MPC : autre clip, autre piste, autre pad frappe
+function steps.follow()
+    local key = steps.selectedKey();
+    if key ~= steps.key then
+        steps.lane = nil;
+        steps.reset(key);
+        return;
+    end
+    if #steps.jobs > 0 or steps.check ~= nil then return; end
+    local hit = int(mpc.controlSurface.pads.LastHitPad()) - 1;
+    if hit >= 0 and hit ~= steps.lane then
+        local before = steps.lane;
+        steps.lane = hit;
+        steps.paintLane(before);
+        steps.paintLane(hit);
+        mark("header", late.paintHeader);
+        if steps.shown(hit) then steps.jobs = { { kind = "read", pad = hit, bar = steps.bar } }; end
+    end
+end
+
+function steps.playhead()
+    local column = nil;
+    if truthy(mpc.sequencer.Playing.value) then
+        column = int(mpc.sequencer.PlayheadPosition()) // 240 % steps.count + 1;
+    end
+    -- Verte vue il y a moins de 2 s : le clip joue bien la mesure affichee ; sinon, tete attenuee
+    local live = steps.greenAt ~= nil and steps.ticks - steps.greenAt < 80 and steps.mpcBar == steps.bar;
+    if column == steps.playColumn and live == steps.live then return; end
+    steps.live = live;
+    local before = steps.playColumn;
+    steps.playColumn = column;
+    for pad = steps.first, steps.first + steps.lanes - 1 do
+        if before ~= nil then steps.paintCell(pad, before); end
+        if column ~= nil then steps.paintCell(pad, column); end
+    end
+end
+
+function steps.tick()
+    -- Avec une fenetre ouverte sur la MPC, ces appels peuvent la faire planter
+    if mpc.engineMode.CurrentPopup.value ~= noPopup then return; end
+    steps.ticks = steps.ticks + 1;
+    if steps.ticks % 2 == 0 then steps.playhead(); end
+    if steps.ticks % 12 == 0 then steps.follow(); end
+    local check = steps.check;
+    if #steps.jobs == 0 and check ~= nil and steps.ticks >= check.at then
+        if check.pad ~= steps.lane or check.bar ~= steps.mpcBar or steps.read(check.pad, check.bar, check.step)
+            or steps.ticks > check.at + 20 then
+            steps.check = nil;
+        end
+        return;
+    end
+    if steps.runJob() then return; end
+    -- Au repos : relire le pad choisi, un step a la fois
+    if steps.ticks % 4 == 0 and steps.lane ~= nil and steps.shown(steps.lane) and steps.mpcBar == steps.bar then
+        if steps.playColumn ~= nil and steps.ticks % 8 == 0 then
+            steps.read(steps.lane, steps.bar, steps.playColumn);
+            return;
+        end
+        steps.cursor = steps.cursor % steps.count + 1;
+        steps.read(steps.lane, steps.bar, steps.cursor);
+    end
+end
+
+function steps.press(column, line)
+    if mpc.engineMode.CurrentPopup.value ~= noPopup then
+        toast("Ferme d'abord la fenetre");
+        return;
+    end
+    local pad, step = steps.first + steps.lanes - 1 - line, column + 1;
+    if held[B.SHIFT] then
+        -- Ecouter et choisir ce pad
+        if not steps.safeScreen() then
+            toast("MPC: ecran Main ou Grid");
+            return;
+        end
+        local pads = mpc.controlSurface.pads;
+        pads.PressVirtual(pad + 1, settings.padVelocity / 127);
+        pads.ReleaseVirtual(pad + 1);
+        local before = steps.lane;
+        steps.lane, steps.home = pad, nil;
+        steps.wait(steps.settleLane);
+        steps.paintLane(before);
+        steps.paintLane(pad);
+        table.insert(steps.jobs, 1, { kind = "read", pad = pad, bar = steps.bar });
+        mark("header", late.paintHeader);
+        return;
+    end
+    if steps.recording() and pad ~= steps.lane then
+        toast("Rec: ce pad seulement");
+        return;
+    end
+    -- Montrer tout de suite ; la lumiere de la MPC confirme juste apres
+    local row = steps.row(pad, steps.bar);
+    row[step] = row[step] ~= true;
+    steps.paintCell(pad, step);
+    local at = 1;
+    while steps.jobs[at] ~= nil and (steps.jobs[at].kind == "tap" or steps.jobs[at].kind == "home") do at = at + 1; end
+    table.insert(steps.jobs, at, { kind = "tap", pad = pad, bar = steps.bar, step = step });
+    if #steps.jobs == 1 then steps.runJob(); end
+    wake();
+end
+
+function steps.move(direction)
+    if direction == "LEFT" or direction == "RIGHT" then
+        if direction == "LEFT" and steps.bar == 0 then
+            steps.reset(steps.key);                -- recaler sur la mesure 1
+            return;
+        end
+        steps.bar = steps.bar + (direction == "RIGHT" and 1 or -1);
+    else
+        local by = held[B.SHIFT] and 16 or steps.lanes;
+        steps.first = clamp(steps.first + (direction == "UP" and by or -by), 0, 128 - steps.lanes);
+    end
+    steps.paint();
+    steps.scan();
+    mark("header", late.paintHeader);
+    mark("buttons", late.paintButtons);
+end
+
+function steps.enter()
+    steps.playColumn, steps.waitUntil, steps.greenAt, steps.live = nil, nil, nil, nil;
+    steps.screen = nil;
+    if not steps.safeScreen() and mpc.engineMode.CurrentPopup.value == noPopup then
+        steps.screen = mpc.engineMode.CurrentMode.value;       -- rendu en quittant la page
+        mpc.engineMode.RequestModeChange(modeMain);
+        steps.wait(150);
+    end
+    local matrix = mpc.clipMatrix;
+    local x, y = int(matrix.GetSelectedClipColumn()), int(matrix.GetSelectedClipRow());
+    if x >= 0 and y > 0 and not matrix.HasClip(x, y) then toast("Shift + pad cree un clip"); end
+    steps.lane = int(mpc.controlSurface.pads.LastHitPad()) - 1;
+    if steps.lane < 0 then steps.lane = nil; end
+    if steps.lane ~= nil then steps.first = steps.lane // steps.lanes * steps.lanes; end
+    steps.reset(steps.selectedKey());
+end
+
+function steps.leave()
+    if steps.home ~= nil and steps.home ~= steps.lane and not steps.recording() then
+        try("pad", steps.ensureLane, steps.home, 0);
+    end
+    steps.jobs, steps.check, steps.home = {}, nil, nil;
+    if steps.screen ~= nil and mpc.engineMode.CurrentMode.value == modeMain
+        and mpc.engineMode.CurrentPopup.value == noPopup then
+        mpc.engineMode.RequestModeChange(steps.screen);
+    end
+    steps.screen = nil;
+end
+
 -- Ecran et boutons -----------------------------------------------------------------------------
 
 local function paintHeader()
     if page == "pads" then
         setText(txtHeader, mpc.engineMode.CurrentMode.value == modePadMute and "PADS: MUTES" or "PADS A-H", 16);
+    elseif page == "steps" then
+        setText(txtHeader, string.format("STEPS M%d %s-%s", steps.bar + 1, steps.padName(steps.first),
+            steps.padName(steps.first + steps.lanes - 1)), 17);
     else
         local x, y = aperture.OriginX.value, aperture.OriginY.value;
         setText(txtHeader, string.format(launchView and "P%d-%d A L%d-%d" or "P%d-%d L%d-%d",
             x + 1, x + gridColumns(), y, y + visibleRows() - 1), 16);
     end
     setText(txtInfo, mpc.tracks.currentTrack.Name.value, 21);
-    setText(txtTag, encoderMode == "mix" and "MIX" or "Q" .. (qlinkBank + 1), 3);
+    local tag = encoderMode == "mix" and "MIX" or "Q" .. (qlinkBank + 1);
+    if page == "steps" then tag = steps.lane ~= nil and steps.padName(steps.lane) or "-"; end
+    setText(txtTag, tag, 3);
 end
+late.paintHeader = paintHeader;
 
 local function paintTransport()
     local record = math.max(int(mpc.sequencer.RecordState.value), int(mpc.sequencer.OverdubState.value));
@@ -422,13 +902,15 @@ end
 local function paintButtons()
     local playing = truthy(mpc.sequencer.Playing.value);
     local record = math.max(int(mpc.sequencer.RecordState.value), int(mpc.sequencer.OverdubState.value));
-    local clips = page == "clips";
+    local clips, stepping = page == "clips", page == "steps";
     setButton(L.PLAY, playing);
     setButton(L.STOP, not playing);
     setButton(L.REC, record >= 2 and 1 or record == 1 and 3 or 0);
     setButton(L.SEQ1, clips);
     setButton(L.SEQ1_SEL, clips);
-    setButton(L.KEYBOARD, not clips);
+    setButton(L.SEQ2, stepping);
+    setButton(L.SEQ2_SEL, stepping);
+    setButton(L.KEYBOARD, page == "pads");
     setButton(L.ARRANGER, clips and launchView);
     setButton(L.MOD, encoderMode == "mix");
     setButton(L.SHIFT, held[B.SHIFT] == true);
@@ -437,11 +919,19 @@ local function paintButtons()
     setButton(L.DUPLICATE, held[B.COPY] == true and copyMode == "duplicate");
     setButton(L.PASTE, held[B.PASTE] == true and pasteMode == "paste");
     setButton(L.CLEAR, held[B.PASTE] == true and pasteMode == "clear");
+    if stepping then
+        setButton(L.UP, steps.first + steps.lanes < 128);
+        setButton(L.DOWN, steps.first > 0);
+        setButton(L.LEFT, steps.bar > 0);
+        setButton(L.RIGHT, true);
+        return;
+    end
     setButton(L.UP, clips and truthy(aperture.CanMoveUp.value));
     setButton(L.DOWN, clips and truthy(aperture.CanMoveDown.value));
     setButton(L.LEFT, not clips or truthy(aperture.CanMoveLeft.value));
     setButton(L.RIGHT, not clips or aperture.OriginX.value + gridColumns() < trackCount());
 end
+late.paintButtons = paintButtons;
 
 -- Encodeurs ------------------------------------------------------------------------------------
 
@@ -494,8 +984,6 @@ local function setBar(encoder, value)
         send(cmdBar, string.char(encoder, value));
     end
 end
-
-local late = {};                   -- fonctions definies plus bas
 
 local function paintEncoder(encoder)
     local name, value, bar = "", "", 0;
@@ -592,6 +1080,9 @@ local function paintGrid()
             for row = 0, 7 do paintVirtual(column, row); end
         end
         return;
+    elseif page == "steps" then
+        steps.paint();
+        return;
     end
     for column = 0, columns - 1 do
         for row = 0, visibleRows() - 1 do paintClip(column, row); end
@@ -664,7 +1155,7 @@ local function bindGrid()
                     "pad" .. column .. "," .. row, function() paintVirtual(column, row); end);
             end
         end
-    else
+    elseif page == "clips" then
         for column = 0, gridColumns() - 1 do
             for row = 0, visibleRows() - 1 do
                 local clip = aperture.clipProperties[column][row];
@@ -991,9 +1482,13 @@ local function moveWindow(direction)
         if direction == "RIGHT" then mpc.tracks.currentTrack.Next(); end
         return;
     end
+    if page == "steps" then
+        steps.move(direction);
+        return;
+    end
     local vertical = direction == "UP" or direction == "DOWN";
-    local steps = not held[B.SHIFT] and 1 or vertical and visibleRows() or gridColumns();
-    for _ = 1, steps do
+    local distance = not held[B.SHIFT] and 1 or vertical and visibleRows() or gridColumns();
+    for _ = 1, distance do
         if direction == "LEFT" and truthy(aperture.CanMoveLeft.value) then
             aperture.MoveLeft(1);
         elseif direction == "RIGHT" and aperture.OriginX.value + gridColumns() < trackCount() then
@@ -1018,9 +1513,13 @@ end
 
 local function setPage(newPage)
     if page == newPage then return; end
+    if page == "steps" then steps.leave(); end
     page = newPage;
+    timerRunning = false;          -- la cadence depend de la page
+    wake();
     sendRoute();
     bindGrid();
+    if page == "steps" then steps.enter(); end
     if page == "pads" then
         local armed = armedCount();
         if armed > 1 then toast(armed .. " pistes armees"); end
@@ -1029,6 +1528,7 @@ end
 
 local function toggleLaunchView()
     -- Depuis la page Pads : revenir a la vue Lancement
+    if page == "steps" then steps.leave(); end
     local fromPads = page ~= "clips";
     launchView = fromPads or not launchView;
     page = "clips";
@@ -1087,8 +1587,19 @@ local pressed = {
         mpc.engineMode.RequestModeChange(matrix and modeMain or modeMatrix);
     end,
     [B.SEQ1] = function() setPage("clips"); end,
-    [B.SEQ2] = function() toast("Steps: etape 2"); end,
-    [B.SEQ3] = function() toast("Effets: etape 2"); end,
+    [B.SEQ2] = function()
+        if page == "steps" then
+            toast("Relecture");
+            if not steps.safeScreen() then
+                mpc.engineMode.RequestModeChange(modeMain);
+                steps.wait(150);
+            end
+            steps.reset(steps.selectedKey());
+        else
+            setPage("steps");
+        end
+    end,
+    [B.SEQ3] = function() toast("Effets: plus tard"); end,
     [B.SEQ4] = function() toast("Generatif: etape 3"); end,
     [B.KEYBOARD] = function() setPage(page == "pads" and "clips" or "pads"); end,
     [B.ARRANGER] = toggleLaunchView,
@@ -1191,6 +1702,7 @@ local function resetState()
     held, used, queuedMutes, copySource, pushedAt, armedHere = {}, {}, {}, nil, nil, {};
     parts, bound, mappedQLinks = {}, {}, {};
     trackEncoders, trackTargets = {}, {};
+    steps.cache, steps.jobs, steps.key, steps.lane, steps.home, steps.check = {}, {}, nil, nil, nil, nil;
     padCache, buttonCache, textCache, barCache = {}, {}, {}, {};
     transportCache, routeCache = nil, nil;
     pendingPads, pendingButtons = {}, {};
@@ -1211,6 +1723,8 @@ function oxiOneMpc.HandleMIDINoteOn(channel, note, velocity)
         used[note] = nil;
         if pressed[note] ~= nil then try("button " .. note, pressed[note]); end
         modifiersChanged();
+    elseif channel == chScript and page == "steps" then
+        try("step", steps.press, note % columns, note // columns);
     elseif channel == chScript and page == "clips" then
         local column, row = note % columns, note // columns;
         if row >= muteRow then
@@ -1255,13 +1769,14 @@ function oxiOneMpc.HandleTimer()
         timerRunning = false;
         setUp();
     end
+    if page == "steps" then try("steps", steps.tick); end
     local todo = parts;
     parts = {};
     for key, fn in pairs(todo) do
         try(key, fn);
     end
     flush();
-    if next(parts) == nil then
+    if next(parts) == nil and page ~= "steps" then
         timerRunning = false;
         oxiOneMpc.timer.Stop();     -- rien a faire : le prochain listener le relance
     end

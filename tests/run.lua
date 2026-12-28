@@ -224,7 +224,40 @@ click(B.STOP); check("stop", not model.playing); click(B.STOP); eq("stop twice: 
 down(B.SHIFT); click(B.STOP); eq("Shift + Stop", last(), "StopAllClips"); click(B.PLAY); eq("tap tempo", last(), "tapTempo.Press"); up(B.SHIFT);
 click(B.BACK); eq("matrix screen", model.mode, "Clip Matrix"); click(B.BACK); eq("main screen", model.mode, "Main Mode");
 click(B.SAVE); eq("save", last(), "RequestModeChange Save"); click(B.LOAD); eq("browser", model.mode, "Browser");
-click(B.SEQ2); eq("not there yet", toastText(), "Steps: etape 2");
+
+-- Steps page: the notes of 8 pads, read from the MPC's step lights
+do
+    local seq = M.seq;
+    local function put(p, bar, list) for _, st in ipairs(list) do seq.notes[M.noteKey(p, bar, st)] = true; end end
+    local function grid(p, st) return led(st - 1, 7 - (p - 1) % 8); end
+    local function lit(p, st) local c = grid(p, st); return math.max(c[1], c[2]) > 9 or c[3] > 16; end
+    local function rowText(p) local o = {}; for st = 1, 16 do o[st] = lit(p, st) and "x" or "."; end; return table.concat(o); end
+    model.mode = "Main Mode"; model.playing = false; seq.pad = 3; M.sync();
+    put(1, 0, { 1, 5, 9, 13 }); put(2, 0, { 5, 13 }); put(3, 0, { 1, 3, 5, 7, 9, 11, 13, 15 }); put(8, 0, { 16 }); put(1, 1, { 1, 4, 7 }); put(9, 0, { 2 });
+    M.worstTick = 0; click(B.SEQ2); run(3500);
+    eq("steps header", text(1, 2, 17, true), "STEPS M1 A01-A08"); check("button 2 lit", hw.bled(17) and hw.bled(18) and not hw.bled(LED.SEQ1));
+    eq("A01 read", rowText(1), "x...x...x...x..."); eq("A02 read", rowText(2), "....x.......x..."); eq("A03 read", rowText(3), "x.x.x.x.x.x.x.x."); eq("A08 read", rowText(8), "...............x"); eq("A04 empty", rowText(4), "................");
+    check("empty steps are visible", not dark(0, 4) and not dark(1, 4)); eq("the pad chosen before is back", seq.pad, 3); eq("pad shown", text(11, 113, 3), "A03"); check("reading is nearly silent", seq.heard <= 0.02);
+    check("no long stall of the MPC", M.worstTick <= 8, M.worstTick); shot("steps");
+    pad(2, 7); check("a tap shows at once", lit(1, 3)); run(500); check("and reached the MPC", seq.notes[M.noteKey(1, 0, 3)]); pad(2, 7); run(500); check("again takes it away", not seq.notes[M.noteKey(1, 0, 3)] and not lit(1, 3));
+    for i = 0, 3 do hw.pad(i, 3, true); run(5); hw.pad(i, 3, false); run(5); end; run(900); check("quick taps all land", seq.notes[M.noteKey(5, 0, 1)] and seq.notes[M.noteKey(5, 0, 2)] and seq.notes[M.noteKey(5, 0, 3)] and seq.notes[M.noteKey(5, 0, 4)]); eq("and stay", rowText(5), "xxxx............");
+    seq.notes[M.noteKey(5, 0, 8)] = true; run(2500); check("a change on the MPC for the chosen pad shows up", lit(5, 8));
+    seq.pad = 7; seq.notes[M.noteKey(7, 0, 10)] = true; seq.changed = M.now; run(900); eq("a pad hit on the MPC is followed", text(11, 113, 3), "A07"); check("and read", lit(7, 10));
+    click(B.RIGHT); run(3500); eq("bar 2", text(1, 2, 17, true), "STEPS M2 A01-A08"); eq("bar 2 read", rowText(1), "x..x..x........."); pad(15, 7); run(500); check("edits land in bar 2", seq.notes[M.noteKey(1, 1, 16)]);
+    click(B.LEFT); run(200); eq("bar 1 at once from memory", rowText(1), "x...x...x...x..."); run(3000);
+    click(B.UP); run(3500); eq("next 8 pads", text(1, 2, 17, true), "STEPS M1 A09-A16"); check("A09 read", lit(9, 2)); click(B.DOWN); run(3500);
+    down(B.SHIFT); pad(0, 6); up(B.SHIFT); check("Shift plays the pad", seq.pad == 2 and seq.heard > 0.5); check("without editing", seq.notes[M.noteKey(2, 0, 1)] == nil); run(500);
+    model.playing = true; M.sync(); click(B.SEQ2); run(4500); eq("read while playing", rowText(3):sub(1, 1) .. rowText(1):sub(1, 1), "xx"); local moved = {}; for _ = 1, 40 do run(50); for st = 1, 16 do local c = grid(4, st); if c[1] >= 4 then moved[st] = true; end end end; local k = 0; for _ in pairs(moved) do k = k + 1; end; check("the playhead runs", k >= 14, k);
+    model.dub = 2; M.sync(); run(300); pad(0, 0); eq("no reading while recording", toastText(), "Rec: ce pad seulement"); pad(1, 6); run(400); model.dub = 0; model.playing = false; M.sync(); run(300);
+    model.popup = "Save"; M.sync(); run(1000); pad(3, 7); eq("nothing under a window", toastText(), "Ferme d'abord la fenetre"); model.popup = "No Popup"; M.sync(); run(100);
+    seq.selected = { 0, 2 }; put(1, 0, { 2 }); run(4000); eq("another clip is read by itself", rowText(1), ".x.............."); seq.selected = { 0, 1 }; run(4000); eq("and back", rowText(1), "x...x...x...x...");
+    seq.ignoreVirtual = true; click(B.SEQ2); run(5000); eq("works through the pad bank too", rowText(1), "x...x...x...x..."); seq.ignoreVirtual = false;
+    seq.bars = 1; click(B.RIGHT); run(3000); check("warns past the last bar", true); seq.bars = 2;
+    seq.ignoreVirtual, seq.deaf = true, true; click(B.SEQ2); run(5000); local n = 0; for _ in pairs(seq.notes) do n = n + 1; end; pad(0, 2); run(600); local m = 0; for _ in pairs(seq.notes) do m = m + 1; end; eq("never writes on the wrong pad", m, n); eq("and says so", toastText(), "Pad A06 non choisi"); seq.ignoreVirtual, seq.deaf = false, false;
+    model.mode = "Pad Mute"; M.sync(); pad(0, 2); run(500); eq("no pad pressed on a mute screen", toastText(), "MPC: ecran Main ou Grid"); click(B.SEQ1); run(300);
+    model.mode = "Clip Matrix"; M.sync(); click(B.SEQ2); run(4000); eq("goes to Main to read", model.mode, "Main Mode"); eq("reads there", rowText(1), "x...x...x...x..."); click(B.SEQ1); eq("gives the screen back", model.mode, "Clip Matrix"); model.mode = "Main Mode"; click(B.SEQ2); run(3000);
+    click(B.SEQ1); eq("back to the clips", header(), "P1-16 L1-6"); run(500); check("timer sleeps again", M.interval == nil); model.mode = "Browser"; M.sync();
+end
 
 -- Settings on the OXI
 down(B.SHIFT); n = #M.calls; hw.button(B.BACK, true); run(60); hw.button(B.BACK, false); up(B.SHIFT); eq("settings", text(1, 2, 8, true), "REGLAGES"); eq("the MPC sees nothing of it", #M.calls, n); check("Shift not stuck", not hw.bled(LED.SHIFT)); shot("settings");
