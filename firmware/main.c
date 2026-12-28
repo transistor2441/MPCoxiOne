@@ -23,5 +23,10 @@ int main(void)
     app_init();
     for (;;) {
         app_tick();
+        /*
+         * Sleep until the next interrupt, at most 1 ms (SysTick): the processor
+         * draws less, which matters on a USB port that barely feeds the OXI ONE.
+         */
+        __asm volatile("wfi");
     }
 }

@@ -9,12 +9,13 @@
 ------------------------------------- REGLAGES A MODIFIER -------------------------------------
 
 local settings = {
-    padLevel = 60,            -- luminosite des pads, 5 a 100 %
+    padLevel = 45,            -- luminosite des pads, 5 a 100 % (plus = batterie qui se vide plus vite)
     buttonLevel = 1,          -- luminosite des boutons, 0 a 7
     contrast = 127,           -- luminosite de l'ecran, 0 a 127
     acceleration = 2,         -- encodeurs : 0 = aucune, 3 = forte
     launchView = true,        -- vue au demarrage : true = arrangement en haut et scenes a droite,
                               -- false = 16 pistes x 6 clips. Arranger passe de l'une a l'autre
+    followScreen = true,      -- la fenetre de l'OXI et la vue Matrix de la MPC se deplacent ensemble
     selectOnLaunch = false,   -- true : lancer un clip selectionne aussi sa piste
     padVelocity = 100,        -- page Pads : velocite (Shift tenu = 127)
     showWindow = false,       -- true : cadre "OXI" sur l'ecran de la MPC. MPC 3.11.0 plante alors si le
@@ -25,7 +26,7 @@ local settings = {
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.3";
+local scriptRevision = "1.4";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -78,6 +79,7 @@ local orange, green = { 127, 50, 0 }, { 0, 127, 0 };
 local yellow, dimYellow = { 127, 95, 0 }, { 34, 25, 0 };
 
 local timerMs = 30;
+local echoMs = 150;                -- apres avoir deplace la vue de la MPC : ignorer son propre echo
 local settleMs = 1000;             -- apres le chargement : laisser les ports et le projet se preparer
 
 ------------------------------------- SHARED VARIABLES ----------------------------------------
@@ -91,6 +93,7 @@ local launchView = settings.launchView;   -- garde quand l'OXI est rebranche
 local held = {};                   -- bouton -> true
 local used = {};                   -- bouton tenu qui a deja servi avec un pad
 local copyMode, pasteMode = "copy", "paste";
+local pushedAt = nil;              -- heure du dernier deplacement envoye a la vue de la MPC
 local copySource = nil;            -- { clip = true, column, row } ou { row } (matrice globale)
 local queuedMutes = {};            -- piste -> true, appliques en relachant Mute
 
@@ -627,6 +630,30 @@ local function windowChanged()
     refresh();
 end
 
+-- La vue Matrix de l'ecran de la MPC a sa propre fenetre : on aligne le coin haut gauche des deux
+local function pushWindow()
+    if not settings.followScreen then return; end
+    local screen = mpc.clipMatrixAperture;
+    local x, y = aperture.OriginX.value, aperture.OriginY.value;
+    pushedAt = oxiOneMpc.timer.Now();
+    if screen.OriginX.value ~= x then screen.MoveToColumn(x); end
+    if screen.OriginY.value ~= y then screen.MoveToRow(y); end
+end
+
+local function pullWindow()
+    if pushedAt ~= nil then
+        if ((oxiOneMpc.timer.Now() - pushedAt) & 0xFFFFFFFF) < echoMs then
+            mark("pull", pullWindow);      -- trop tot : regarder au prochain passage
+            return;
+        end
+        pushedAt = nil;
+    end
+    local screen = mpc.clipMatrixAperture;
+    local x, y = screen.OriginX.value, math.max(1, screen.OriginY.value);
+    if aperture.OriginX.value ~= x then aperture.MoveToColumn(x); end
+    if aperture.OriginY.value ~= y then aperture.MoveToRow(y); end
+end
+
 local function bindGrid()
     unbind("grid");
     if page == "pads" then
@@ -691,6 +718,11 @@ local function bindGlobal()
     bind("global", mpc.tracks.normalTracks.Count, "window", windowChanged);
     bind("global", aperture.OriginX, "window", windowChanged);
     bind("global", aperture.OriginY, "window", windowChanged);
+    if settings.followScreen then
+        bind("global", mpc.clipMatrixAperture.OriginX, "pull", pullWindow);
+        bind("global", mpc.clipMatrixAperture.OriginY, "pull", pullWindow);
+        mark("pull", pullWindow);
+    end
     for _, name in ipairs({ "CanMoveUp", "CanMoveDown", "CanMoveLeft", "CanMoveRight" }) do
         bind("global", aperture[name], "buttons", paintButtons);
     end
@@ -929,6 +961,7 @@ local function moveWindow(direction)
         end
     end
     mark("window", windowChanged);
+    mark("push", pushWindow);
 end
 
 local function sendRoute()
@@ -1101,7 +1134,7 @@ local function resetState()
     aperture = oxiOneMpc.clipMatrixAperture;
     ready, timerRunning = false, false;
     page, encoderMode, qlinkBank = "clips", "qlinks", 0;
-    held, used, queuedMutes, copySource = {}, {}, {}, nil;
+    held, used, queuedMutes, copySource, pushedAt = {}, {}, {}, nil, nil;
     parts, bound, mappedQLinks = {}, {}, {};
     trackEncoders, trackTargets = {}, {};
     padCache, buttonCache, textCache, barCache = {}, {}, {}, {};

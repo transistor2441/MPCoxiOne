@@ -151,6 +151,13 @@ pad(0, 6); check("pads follow the window", not model.tracks[3].Mute); pad(0, 6);
 hw.button(B.DOWN, true); run(1000); hw.button(B.DOWN, false); run(50); check("arrows repeat", model.oy >= 5 and model.oy <= 8, model.oy);
 down(B.SHIFT); for _ = 1, 4 do click(B.UP); end; up(B.SHIFT);
 
+-- The MPC's own view and the OXI's window move together
+run(300); eq("both start at the same place", model.sx * 100 + model.sy, model.ox * 100 + model.oy);
+model.sx, model.sy = 1, 4; M.sync(); run(300); eq("scrolling on the MPC moves the OXI", model.ox * 100 + model.oy, 104); eq("header follows", header(), "P2-17 L4-9");
+click(B.LEFT); click(B.UP); run(300); eq("arrows on the OXI move the MPC", model.sx * 100 + model.sy, 3); eq("and the OXI stays there", model.ox * 100 + model.oy, 3);
+hw.button(B.DOWN, true); run(1200); hw.button(B.DOWN, false); run(400); check("repeating arrows never jump back", model.oy == model.sy and model.oy >= 9, model.oy .. "/" .. model.sy);
+for i = 2, 30 do model.sx = i % 9; model.sy = i; M.sync(); run(7); end; model.sx, model.sy = 0, 1; M.sync(); run(300); eq("a fast swipe ends in the right place", model.ox * 100 + model.oy, 1);
+
 -- Arrangement and scenes
 click(B.ARRANGER); check("launch view", hw.bled(LED.ARRANGER) and model.cols == 15 and model.rows == 5); eq("15 tracks, 5 lines", header(), "P1-15 A L1-5");
 check("arrangement line lit", not dark(0, 0) and not dark(14, 0) and not dark(15, 0)); check("scenes lit", not dark(15, 1) and not dark(15, 5)); shot("launch");
@@ -211,7 +218,7 @@ click(B.SEQ2); eq("not there yet", toastText(), "Steps: etape 2");
 
 -- Settings on the OXI
 down(B.SHIFT); n = #M.calls; hw.button(B.BACK, true); run(60); hw.button(B.BACK, false); up(B.SHIFT); eq("settings", text(1, 2, 8, true), "REGLAGES"); eq("the MPC sees nothing of it", #M.calls, n); check("Shift not stuck", not hw.bled(LED.SHIFT)); shot("settings");
-hw.turn(0, -4); run(60); eq("pad level", text(11, 60, 4), "40%"); hw.button(B.BACK, true); run(60); hw.button(B.BACK, false); run(60); eq("settings closed", header(), "P1-16 L1-6"); eq("mode unchanged", model.mode, "Browser");
+hw.turn(0, -4); run(60); eq("pad level", text(11, 60, 4), "25%"); eq("battery details", text(46, 0, 17), "Bat 78% 3.90V USB"); hw.button(B.BACK, true); run(60); hw.button(B.BACK, false); run(60); eq("settings closed", header(), "P1-16 L1-6"); eq("mode unchanged", model.mode, "Browser");
 local function boot() local _, _, b = hw.info(); return b; end; boot();
 down(B.SHIFT); click(B.BACK); up(B.SHIFT); hw.button(B.ENC4, true); run(1500); check("not yet", not boot()); run(700); check("long push: update mode", boot()); hw.button(B.ENC4, false); run(20); click(B.BACK);
 
@@ -233,9 +240,10 @@ hw.midi("\xF0\x7D\x4F\x58\x01\x01\xF7"); run(1800); eq("right version again", he
 model.cur = 0; while #model.tracks > 2 do table.remove(model.tracks); end; M.sync(); run(100); check("removed tracks go dark", dark(5, 6) and dark(5, 0)); pad(9, 6); pad(9, 0); pad(9, 7);
 -- Power: everything white
 for y = 0, 7 do for i = 0, 15 do hw.midi("\xF0\x7D\x4F\x58\x03" .. string.char(y * 16 + i, 0, 127, 127, 127) .. "\xF7"); end end; run(60);
-local total = 0; for y = 0, 7 do for x = 0, 15 do total = total + sum(x, y); end end; check("LED power is limited", total <= 5600 and total > 3000, total);
+local total = 0; for y = 0, 7 do for x = 0, 15 do total = total + sum(x, y); end end; check("LED power is limited", total <= 3600 and total > 2000, total);
 -- Dimming
 for _ = 1, 110 do hw.jump(4000); run(1600); end; local _, c = hw.info(); check("screen dims when unused", c < 60, c);
+down(B.SHIFT); click(B.BACK); up(B.SHIFT); eq("battery trend over ten minutes", text(46, 0, 22), "Bat 78% 3.90V USB +0mV"); click(B.BACK);
 -- Malformed input must not crash
 math.randomseed(7); for _ = 1, 20000 do local t = { "\xF0" }; if math.random(4) > 1 then t[2] = "\x7D\x4F\x58"; end; for _ = 1, math.random(0, 40) do t[#t + 1] = string.char(math.random(0, 127)); end; hw.midi(table.concat(t) .. "\xF7"); if math.random(20) == 1 then run(1); end end; run(3000);
 

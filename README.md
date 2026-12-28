@@ -5,8 +5,8 @@ mutes, transport, Q-Links, mixer et les 128 pads, avec les couleurs et les noms 
 
 ![Pages affichées par l'OXI ONE, rendues par la simulation](docs/apercu.png)
 
-> **En cours d'essai** sur une MPC Live III (MPC OS 3.11.0) : clips, retour des couleurs et choix de piste
-> fonctionnent, le reste est en cours de vérification. Projet personnel, sans lien avec OXI Instruments ni Akai Professional.
+> **En cours d'essai** sur une MPC Live III (MPC OS 3.11.0) : clips, arrangement, scènes, retour des couleurs
+> et choix de piste fonctionnent, le reste est en cours de vérification. Projet personnel, sans lien avec OXI Instruments ni Akai Professional.
 
 Le projet a deux moitiés, à installer ensemble :
 
@@ -93,7 +93,7 @@ Au démarrage, la vue **Lancement** montre l'arrangement en haut, les scènes à
 | Copy + clip, puis Paste + clip | copier, coller. Copy seul : oublier la copie |
 | Shift + Copy + clip | dupliquer dans le prochain emplacement libre dessous |
 | Shift + Paste + clip | effacer (Undo pour revenir) |
-| Flèches 16 32 48 64 | déplacer la fenêtre ; avec Shift, d'une page |
+| Flèches 16 32 48 64 | déplacer la fenêtre ; avec Shift, d'une page. La vue Matrix de la MPC suit, et inversement |
 | Shift + scène | capturer les clips en cours dans une nouvelle scène |
 
 ### Page Pads (Keyboard)
@@ -121,8 +121,13 @@ Back = écran Matrix ou Main, Shift + Back = réglages de l'OXI.
 - **Tempo des clignotements :** ils suivent le BPM. Pour les caler exactement sur les temps, active
   l'envoi de l'horloge MIDI vers le port de l'OXI dans les réglages de synchro de la MPC.
 
+- **La batterie de l'OXI baisse, branché à la MPC :** l'OXI peut demander plus de 500 mA, plus que ce que donne
+  un port USB ordinaire. **Shift + Back** affiche la tension, « USB » si une alimentation est reconnue, et
+  l'évolution sur 10 minutes. Si elle baisse, réduis la luminosité des pads (encodeur 1) ou intercale un hub
+  USB **alimenté** entre la MPC et l'OXI. Sans « USB » à l'écran, change de câble ou de port.
 - **« Oops! Your MPC recovered from an internal error » :** MPC 3.11.0 peut planter quand on désactive puis
-  réactive Unverified Controller Scripts. Préfère un redémarrage de la MPC. Après un plantage, elle coupe
+  réactive Unverified Controller Scripts. Depuis le script 1.2 la manipulation passe, mais un redémarrage de
+  la MPC reste le plus sûr. Après un plantage, elle coupe
   toutes les options d'Enhancements : réactive les scripts et, si tu t'en sers, le partage réseau.
 
 ## Personnaliser

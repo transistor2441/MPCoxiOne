@@ -33,14 +33,19 @@
 #define REPEAT_MS           110
 #define CLOCK_TIMEOUT_MS    300     /* a tick every 125 ms is 20 BPM */
 #define UPDATE_HOLD_MS      2000
-#define DIM_AFTER_MS        (10u * 60u * 1000u)
+#define DIM_AFTER_MS        (10u * 60u * 1000u)  /* the screen */
+#define REST_AFTER_MS       (3u * 60u * 1000u)   /* the pads, to half */
+#define TREND_SAMPLE_MS     60000u
+#define TREND_SAMPLES       10
 
 /*
  * Most the pad LEDs may draw together, as the sum of all their levels. An
  * all-white page at full level would be 128 x 3 x 76 = 29000. This keeps the
- * pads at roughly a quarter of an ampere, for the MPC's USB port and battery.
+ * pads well below what a 500 mA USB port gives, because the rest of the OXI ONE
+ * and its charger share that. Halved when the battery is nearly empty.
  */
-#define LED_BUDGET          5600
+#define LED_BUDGET          3600
+#define LOW_BATTERY         20      /* percent */
 
 typedef struct {
     uint8_t mode, r, g, b;
@@ -66,7 +71,7 @@ static bool toast_on;
 static bool route_direct;
 static uint8_t direct_velocity = 100;
 
-static uint8_t cfg_pads = 60;       /* percent */
+static uint8_t cfg_pads = 45;       /* percent */
 static uint8_t cfg_buttons = 1;     /* 0-7 */
 static uint8_t cfg_contrast = 127;  /* 0-127 */
 static uint8_t cfg_accel = 2;       /* 0-3 */
@@ -87,6 +92,10 @@ static int enc_pending[ENC_COUNT];
 static uint32_t beat_origin;        /* where the free-running beat starts */
 static uint32_t clock_ticks, clock_at;
 static bool clock_seen;
+
+static uint16_t trend_mv[TREND_SAMPLES];    /* battery, once a minute, newest last */
+static int trend_count;
+static uint32_t trend_at;
 
 static uint32_t last_input;
 static bool dimmed;
@@ -497,6 +506,8 @@ static void render_pads(uint32_t now, uint8_t phase)
 {
     static uint8_t next[PADS][3];
     unsigned total = 0;
+    unsigned budget = power_battery_mv() > 0 && power_battery_percent() < LOW_BATTERY ? LED_BUDGET / 2 : LED_BUDGET;
+    bool resting = now - last_input > REST_AFTER_MS;
     for (int i = 0; i < PADS; i++) {
         int x = i % PADS_COLUMNS, y = i / PADS_COLUMNS;
         pad_colour_t c = pads[i];
@@ -510,16 +521,19 @@ static void render_pads(uint32_t now, uint8_t phase)
             c = d >= 0 && d < 4 ? (pad_colour_t){MODE_SOLID, 0, (uint8_t)(60 - d * 14), (uint8_t)(75 - d * 16)}
                                 : (pad_colour_t){0};
         }
+        if (resting) {
+            bright = bright / 2 + 1;
+        }
         next[i][0] = level(c.r, bright, false);
         next[i][1] = level(c.g, bright, false);
         next[i][2] = level(c.b, bright, true);
         total += next[i][0] + next[i][1] + next[i][2];
     }
-    if (total > LED_BUDGET) {
+    if (total > budget) {
         for (int i = 0; i < PADS; i++) {
             for (int c = 0; c < 3; c++) {
                 unsigned v = next[i][c];
-                next[i][c] = (uint8_t)(v ? (v * LED_BUDGET / total ? v * LED_BUDGET / total : 1) : 0);
+                next[i][c] = (uint8_t)(v ? (v * budget / total ? v * budget / total : 1) : 0);
             }
         }
     }
@@ -553,6 +567,33 @@ static void draw_battery(int y)
     gfx_text(0, y, s, 25, true);
 }
 
+/* Voltage, supply and how the voltage moved: the way to see whether a USB port keeps up. */
+static void draw_battery_details(int y)
+{
+    char s[48], trend[16] = "";
+    unsigned mv = power_battery_mv() + 5u;
+    if (trend_count >= 3) {
+        int d = trend_mv[trend_count - 1] - trend_mv[0];
+        snprintf(trend, sizeof(trend), " %+dmV", d);
+    }
+    snprintf(s, sizeof(s), "Bat %d%% %u.%02uV%s%s", power_battery_percent(), mv / 1000, mv % 1000 / 10,
+             power_external() ? " USB" : "", trend);
+    gfx_text(0, y, s, 25, true);
+}
+
+static void sample_battery(uint32_t now)
+{
+    if (power_battery_mv() == 0 || (trend_count > 0 && now - trend_at < TREND_SAMPLE_MS)) {
+        return;
+    }
+    trend_at = now;
+    if (trend_count == TREND_SAMPLES) {
+        memmove(trend_mv, trend_mv + 1, sizeof(trend_mv) - sizeof(trend_mv[0]));
+        trend_count--;
+    }
+    trend_mv[trend_count++] = power_battery_mv();
+}
+
 static void draw_settings(uint32_t now)
 {
     char s[26];
@@ -567,7 +608,7 @@ static void draw_settings(uint32_t now)
     gfx_text(0, 27, s, 25, true);
     snprintf(s, sizeof(s), "4 Vitesse   x%d", 1 + cfg_accel);
     gfx_text(0, 35, s, 25, true);
-    draw_battery(46);
+    draw_battery_details(46);
     if (update_held) {
         int w = (int)((now - update_held_since) * DISPLAY_WIDTH / UPDATE_HOLD_MS);
         gfx_rect(0, 55, w > DISPLAY_WIDTH ? DISPLAY_WIDTH : w, 9, true);
@@ -612,7 +653,7 @@ static void draw_linked(uint32_t now)
     if (toast_on && now - toast_at >= TOAST_MS) {
         toast_on = false;
     }
-    bool low = !power_external() && power_battery_mv() > 0 && power_battery_percent() < 15;
+    bool low = power_battery_mv() > 0 && power_battery_percent() < LOW_BATTERY;
     if (toast_on) {
         gfx_rect(0, 10, DISPLAY_WIDTH, 9, true);
         gfx_text(2, 11, texts[TXT_TOAST], 25, false);
@@ -674,6 +715,7 @@ void app_tick(void)
     read_controls(now);
     read_encoders(now);
     out_flush();
+    sample_battery(now);
 
     if (now - led_at >= LED_FRAME_MS) {
         led_at = now;

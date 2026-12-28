@@ -56,7 +56,7 @@ end
 
 -- The model ------------------------------------------------------------------------------------
 local model = { tracks = {}, clips = {}, cur = 0, playing = false, rec = 0, dub = 0, bpm = 120.0, mode = "Main Mode",
-    popup = "No Popup", ox = 0, oy = 1, cols = 8, rows = 8, minY = 0, arrange = {}, selected = nil, qlinks = {}, padColour = {}, bank = 0 };
+    popup = "No Popup", sx = 0, sy = 1, ox = 0, oy = 1, cols = 8, rows = 8, minY = 0, arrange = {}, selected = nil, qlinks = {}, padColour = {}, bank = 0 };
 M.model = model;
 local gridRows = 33;
 
@@ -176,7 +176,7 @@ local function build(device)
         ActiveMatrix = prop("ActiveMatrix", function() return "Normal"; end, function(v) assert(v == "Normal"); end),
         SetFollowsTUI = call("SetFollowsTUI"), SetFollowsTUIActiveMatrix = call("SetFollowsTUIActiveMatrix"),
         SetColumns = call("SetColumns", function(n) assert(n <= 16); model.cols = n; end), SetRows = call("SetRows", function(n) model.rows = n; end),
-        SetMinY = call("SetMinY", function(n) model.minY = n; end), MoveToRow = call("MoveToRow", function(n) model.oy = math.max(1, n); end),
+        SetMinY = call("SetMinY", function(n) model.minY = n; end), MoveToRow = call("MoveToRow", function(n) model.oy = math.max(1, n); end), MoveToColumn = call("MoveToColumn", function(n) model.ox = math.max(0, math.min(128 - model.cols, n)); end),
         SetLabel = call("SetLabel"), Show = call("Show"), Hide = call("Hide"),
         MoveLeft = call("MoveLeft", function(n) moveX(-n); end), MoveRight = call("MoveRight", function(n) moveX(n); end),
         MoveUp = call("MoveUp", function(n) moveY(-n); end), MoveDown = call("MoveDown", function(n) moveY(n); end),
@@ -228,6 +228,10 @@ local function build(device)
             Next = call("Next", function() model.cur = math.min(#model.tracks - 1, model.cur + 1); end), Previous = call("Previous", function() model.cur = math.max(0, model.cur - 1); end) }) }),
         engineMode = strict("engineMode", { CurrentMode = prop("CurrentMode", function() return model.mode; end), CurrentPopup = prop("CurrentPopup", function() return model.popup; end),
             RequestModeChange = call("RequestModeChange", function(m) if m ~= "Save" then model.mode = m; end end) }),
+        clipMatrixAperture = strict("mpc.clipMatrixAperture", {      -- the MPC's own view, 8 x 5
+            OriginX = prop("screen.OriginX", function() return model.sx; end), OriginY = prop("screen.OriginY", function() return model.sy; end),
+            MoveToColumn = call("screen.MoveToColumn", function(x) model.sx = math.max(0, math.min(120, x)); end),
+            MoveToRow = call("screen.MoveToRow", function(y) model.sy = math.max(1, math.min(gridRows - 5, y)); end) }),
         commandManager = strict("commandManager", { Undo = call("Undo"), Redo = call("Redo") }),
         ui = strict("ui", { ShowTUIFeedback = call("ShowTUIFeedback") }),
         clipMatrix = strict("clipMatrix", {
