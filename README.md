@@ -5,8 +5,8 @@ mutes, transport, Q-Links, mixer et les 128 pads, avec les couleurs et les noms 
 
 ![Pages affichées par l'OXI ONE, rendues par la simulation](docs/apercu.png)
 
-> **En cours d'essai** sur une MPC Live III (MPC OS 3.11.0) : clips, arrangement, scènes, retour des couleurs
-> et choix de piste fonctionnent, le reste est en cours de vérification. Projet personnel, sans lien avec OXI Instruments ni Akai Professional.
+> **Testé** sur une MPC Live III (MPC OS 3.11.0) : clips, arrangement, scènes, mutes, pads, enregistrement et
+> grille de steps. Les autres MPC n'ont pas été essayées. Projet personnel, sans lien avec OXI Instruments ni Akai Professional.
 
 Le projet a deux moitiés, à installer ensemble :
 
