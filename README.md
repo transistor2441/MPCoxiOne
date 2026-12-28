@@ -114,6 +114,7 @@ notes déjà présentes s'affichent dans la couleur du pad. La ligne bleutée es
 | Flèches 16 / 64 (gauche, droite) | mesure précédente, suivante. À gauche sur la mesure 1 : recaler |
 | Flèches 48 / 32 (bas, haut) | 8 pads plus bas, plus haut ; avec Shift, 16 |
 | Bouton 2 | relire la grille |
+| Shift + bouton 2 | afficher l'état du script, utile pour signaler un problème |
 
 Sur un emplacement vide, la première note crée le clip.
 
@@ -123,13 +124,16 @@ mesure ne frappe plus aucun pad. À la première lecture, « Lecture muette: oui
 frappe sans aucun son ; le script relit alors tout seul ce qui change sur la MPC. Avec « non », il ne lit rien de
 lui-même pendant la lecture, et une page nouvelle peut couper brièvement un son.
 
-- La MPC doit être sur l'écran Main ou Grid View ; l'OXI passe sur Main en ouvrant la page si besoin.
+- Sur les écrans Mute, Matrix, Step Sequencer et Next Sequence de la MPC, une frappe de pad ferait autre chose :
+  l'OXI n'y lit rien, et passe sur Main quand tu écris sur un autre pad. Les autres écrans conviennent.
 - Pendant un enregistrement, la grille n'est pas relue et seul le pad choisi est modifiable.
 - Coupe **Full Level** sur la MPC, sinon les frappes de lecture pourraient s'entendre.
 - Les steps sont des doubles croches en 4/4.
 - La MPC ne donne pas la longueur du clip. L'OXI l'apprend quand le clip joue, au plus tard après un tour complet
   (« 1/4 » remplace « 1/? » à l'écran). À l'arrêt, une mesure identique à la précédente sur les 8 pads est prise
   pour la fin ; appuie encore sur la flèche dans les 3 secondes pour continuer.
+- Si tu allonges un clip sur la MPC, la nouvelle longueur est apprise en jouant. À l'arrêt, appuie deux fois sur la
+  flèche droite.
 - `readLevel` et `quietLevel`, en haut de `oxiOneMpc.lua`, règlent la force des frappes de lecture.
 
 ### Encodeurs

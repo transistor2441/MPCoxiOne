@@ -28,7 +28,7 @@ local settings = {
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.7";
+local scriptRevision = "1.8";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -105,7 +105,6 @@ local parts = {};                  -- cle -> fonction qui redessine cette partie
 local padCache, buttonCache, textCache = {}, {}, {};
 local barCache, transportCache, routeCache = {}, nil, nil;
 local pendingPads, pendingButtons = {}, {};
-local late = {};                   -- fonctions definies plus bas
 local bound = {};                  -- groupe -> liste des proprietes ecoutees
 local mappedQLinks = {};           -- { cc, ... }
 local trackEncoders = {};          -- encodeur -> true : son Q-Link choisit la piste, le script s'en charge
@@ -114,10 +113,13 @@ local trackTargets = {};           -- noms de cibles reconnus comme choix de pis
 ----------------------------------------- FUNCTIONS -------------------------------------------
 
 -- Une fonction absente ou refusee par la MPC ne doit pas arreter le reste
+local late = {};                   -- fonctions definies plus bas
+
 local function try(what, fn, ...)
     local ok, result = pcall(fn, ...);
     if not ok then
         print(deviceName .. ": " .. what .. ": " .. tostring(result));
+        if late.failed ~= nil then late.failed(tostring(result)); end
         return nil;
     end
     return result;
@@ -526,10 +528,13 @@ function steps.recording()
     return truthy(mpc.sequencer.RecordState.value) or truthy(mpc.sequencer.OverdubState.value);
 end
 
--- Ailleurs que sur ces ecrans, une frappe de pad peut couper un son ou lancer un clip
+-- Sur ces ecrans, une frappe de pad coupe un son, lance un clip ou ecrit un step
 function steps.safeScreen()
-    local mode = mpc.engineMode.CurrentMode.value;
-    return mode == modeMain or mode == "Grid View";
+    local mode = tostring(mpc.engineMode.CurrentMode.value);
+    for _, word in ipairs({ "Mute", "Step", "Next Seq", "Matrix", "MIDI Control", "Song", "Browser", "Save", "Load" }) do
+        if mode:find(word, 1, true) then return false; end
+    end
+    return true;
 end
 
 function steps.selectedKey()
@@ -745,19 +750,37 @@ function steps.runJob()
         end
     end
     local lane = steps.ensureLane(job.pad, job.kind == "tap" and steps.settleTap or steps.settleLane, job.quietly);
-    if lane == nil then
-        steps.giveUp(job, steps.recording() and "Stop Rec pour lire" or "MPC: ecran Main ou Grid");
+    if lane == nil and job.kind == "tap" and not steps.recording() and not job.moved then
+        job.moved = true;                          -- ecrire est voulu : passer sur l'ecran Main
+        mpc.engineMode.RequestModeChange(modeMain);
+        steps.wait(200);
         return true;
     end
-    if not lane or not steps.ensureBar(job.bar) then return true; end
+    if lane == nil then
+        steps.giveUp(job, steps.recording() and "Stop Rec pour lire" or "MPC: va sur l'ecran Main");
+        return true;
+    end
+    if not lane then
+        job.pressed = true;
+        return true;
+    end
+    if not steps.ensureBar(job.bar) then return true; end
     -- Lire ou ecrire sur un autre pad que prevu serait pire que ne rien faire
     if (job.kind == "tap" or job.todo == nil) and not steps.onPad(job.pad) then
+        if not job.pressed then                    -- un autre pad vient d'etre joue sur la MPC
+            steps.lane, job.pressed = nil, true;
+            return true;
+        end
         if job.retried or steps.recording() or not steps.safeScreen() then
             steps.lane = nil;
             steps.giveUp(job, "Pad " .. steps.padName(job.pad) .. " non choisi");
             return true;
         end
-        if job.quietly or steps.quiet then steps.quiet, job.quietly = false, nil; end
+        if steps.quiet then
+            steps.quiet = nil;                     -- a verifier de nouveau
+        elseif job.quietly then
+            steps.quiet, job.quietly = false, nil;
+        end
         job.retried = true;                        -- deuxieme essai, par la banque
         local pads = mpc.controlSurface.pads;
         pads.CurrentBank.value = job.pad // 16;
@@ -769,7 +792,7 @@ function steps.runJob()
     if job.kind == "tap" then
         table.remove(steps.jobs, 1);
         mpc.controlSurface.stepSequencer.Tap(job.step);
-        steps.check = { pad = job.pad, bar = job.bar, step = job.step, at = steps.ticks + 6 };
+        steps.check = { pad = job.pad, bar = job.bar, step = job.step, at = steps.ticks + 6, again = job.again };
         steps.home = nil;                          -- le pad edite reste choisi
         steps.clip().size = nil;
         steps.wait(10);
@@ -877,6 +900,7 @@ function steps.reset(key, fresh)
     if size == nil or size ~= clip.size then steps.forget(); end
     clip.size = size;
     clip.phase, clip.pass, clip.seen = nil, nil, {};
+    clip.lost, clip.misfits = nil, 0;
     steps.jobs, steps.check, steps.home, steps.blocked, steps.forceUntil = {}, nil, nil, nil, nil;
     steps.bar = 0;
     steps.warned = false;
@@ -953,7 +977,7 @@ function steps.observe(step, lit, pos)
     local clip = steps.clip();
     local x, y = steps.key:match(":(%-?%d+):(%-?%d+)$");
     x, y = int(x), int(y);
-    if y <= 0 or clip.lost or steps.selectedKey() ~= steps.key or not mpc.clipMatrix.ClipIsPlaying(x, y) then return; end
+    if y <= 0 or steps.selectedKey() ~= steps.key or not mpc.clipMatrix.ClipIsPlaying(x, y) then return; end
     local into = pos % steps.stepPulses;
     if into < 48 or into > 192 then return; end    -- trop pres d'un changement de step
     local at = steps.abs - into + steps.stepPulses // 2;
@@ -963,7 +987,7 @@ function steps.observe(step, lit, pos)
             clip.phase, clip.seen = clip.pass, {};
         end
     end
-    if clip.phase == nil then return; end
+    if clip.phase == nil or clip.lost then return; end
     local last = clip.seen[#clip.seen];
     if last ~= nil and last.lit == lit and last.at // 960 == at // 960 then return; end      -- un par temps
     clip.seen[#clip.seen + 1] = { at = at, bar = steps.mpcBar, step = step, lit = lit };
@@ -971,7 +995,7 @@ function steps.observe(step, lit, pos)
     local count, shortest = steps.fits(clip);
     if count == 0 then
         -- Relance entre-temps, longueur changee, ou mesure mal comptee : reprendre
-        clip.phase, clip.pass, clip.seen = nil, nil, {};
+        clip.phase, clip.seen = nil, {};
         clip.misfits = clip.misfits + 1;
         if clip.misfits % 2 == 0 then
             clip.bars, clip.guess, clip.exists, clip.rows = nil, nil, 0, {};
@@ -998,11 +1022,11 @@ end
 function steps.heard(pos)
     local clip = steps.clip();
     if steps.key:match(":0$") then return pos // steps.barPulses, pos // steps.stepPulses % steps.count + 1; end
-    local start = clip.bars ~= nil and clip.phase or clip.pass;
+    local start = clip.bars ~= nil and not clip.lost and clip.phase or clip.pass;
     if start == nil then return nil; end
     local at = steps.abs - start;
     local bar = at // steps.barPulses;
-    if clip.bars ~= nil then bar = bar % clip.bars; end
+    if start == clip.phase and clip.bars ~= nil then bar = bar % clip.bars; end
     return bar, at // steps.stepPulses % steps.count + 1;
 end
 
@@ -1012,6 +1036,7 @@ function steps.playhead()
         if not steps.rolling then                  -- Play : les clips repartent de leur debut
             local clip = steps.clip();
             clip.phase, clip.pass, clip.seen = nil, nil, {};
+            clip.lost, clip.misfits = nil, 0;
             steps.last = nil;
         end
         steps.rolling = true;
@@ -1048,6 +1073,11 @@ function steps.tick()
             steps.check = nil;                     -- la MPC confirme
         elseif light ~= nil and steps.ticks > check.at + 12 then
             steps.check = nil;
+            if steps.quiet and not check.again then
+                steps.quiet, steps.lane = false, nil;          -- la frappe muette ne suffit donc pas
+                steps.jobs[1] = { kind = "tap", pad = check.pad, bar = check.bar, step = check.step, again = true };
+                return;
+            end
             steps.row(check.pad, check.bar)[check.step] = light;
             steps.paintCell(check.pad, check.step);
             toast("Refuse par la MPC");
@@ -1056,7 +1086,7 @@ function steps.tick()
     end
     if steps.runJob() then return; end
     -- Au repos : relire le pad choisi, un step a la fois, et suivre la lumiere verte
-    if steps.ticks % 4 ~= 0 or steps.mpcBar ~= steps.bar or steps.lane == nil then return; end
+    if steps.ticks % 4 ~= 0 or steps.mpcBar ~= steps.bar then return; end
     local clip = steps.clip();
     local step;
     if steps.rolling and (clip.bars == nil or clip.phase == nil or steps.ticks % 8 == 0) then
@@ -1070,7 +1100,7 @@ function steps.tick()
         steps.cursor = steps.cursor % steps.count + 1;
         step = steps.cursor;
     end
-    local known = steps.shown(steps.lane);
+    local known = steps.lane ~= nil and steps.shown(steps.lane);
     local pos = steps.rolling and steps.position() or nil;
     local dark;
     if known then dark = steps.read(steps.lane, steps.bar, step); else dark = steps.light(step) ~= nil; end
@@ -1114,7 +1144,7 @@ function steps.press(column, line)
     if held[B.SHIFT] then
         -- Ecouter et choisir ce pad
         if not steps.safeScreen() then
-            toast("MPC: ecran Main ou Grid");
+            toast("MPC: va sur l'ecran Main");
             return;
         end
         local pads = mpc.controlSurface.pads;
@@ -1152,16 +1182,25 @@ function steps.move(direction)
             steps.reset(steps.key);                -- recaler sur la mesure 1
             return;
         end
-        local clip, limit = steps.clip(), steps.limit();
-        if direction == "RIGHT" and limit ~= nil and steps.bar + 1 >= limit then
-            if clip.bars ~= nil then
-                toast("Fin du clip: " .. clip.bars .. (clip.bars > 1 and " mesures" or " mesure"));
-                return;
-            elseif steps.forceUntil == nil or steps.ticks > steps.forceUntil then
-                steps.askForce();
-                return;
+        local clip = steps.clip();
+        if direction == "RIGHT" then
+            local again = steps.forceUntil ~= nil and steps.ticks <= steps.forceUntil;
+            if clip.bars ~= nil and steps.bar + 1 >= clip.bars then
+                if not again then                  -- la longueur a pu changer depuis : laisser essayer
+                    steps.forceUntil = steps.ticks + 120;
+                    toast("Fin: " .. clip.bars .. " mes. Encore ?");
+                    return;
+                end
+                clip.exists, clip.guess = clip.bars - 1, clip.bars;
+                clip.bars, clip.phase, clip.seen = nil, nil, {};
+                for id in pairs(clip.rows) do
+                    if id % 1000 > steps.bar then clip.rows[id] = nil; end
+                end
+            elseif clip.guess ~= nil and steps.bar + 1 >= clip.guess and again then
+                clip.forced = steps.bar + 1;
             end
-            clip.forced, clip.guess, steps.forceUntil = steps.bar + 1, nil, nil;
+            if clip.guess ~= nil and steps.bar + 1 >= clip.guess then clip.guess = nil; end
+            steps.forceUntil = nil;
         end
         steps.bar = steps.bar + (direction == "RIGHT" and 1 or -1);
     else
@@ -1171,6 +1210,20 @@ function steps.move(direction)
     steps.blocked = nil;
     steps.scan();
     steps.refresh();
+end
+
+-- Shift + bouton 2 : ce que le script croit, pour comprendre un probleme
+function steps.report()
+    local clip = steps.clip();
+    toast(string.format("%s%d r%d %s %s/%s %s", steps.quiet == nil and "?" or steps.quiet and "o" or "n", #steps.jobs,
+        steps.recording() and 1 or 0, steps.lane and steps.padName(steps.lane) or "-", steps.bar + 1,
+        clip.bars or clip.guess and "~" .. clip.guess or "?", tostring(mpc.engineMode.CurrentMode.value)));
+end
+
+function late.failed(message)
+    if page ~= "steps" or steps.failure == message then return; end
+    steps.failure = message;                       -- une seule fois par erreur
+    toast("Err " .. message:gsub("^.-:(%d+): ", "%1 "));
 end
 
 function steps.enter()
@@ -1926,7 +1979,9 @@ local pressed = {
     end,
     [B.SEQ1] = function() setPage("clips"); end,
     [B.SEQ2] = function()
-        if page == "steps" then
+        if page == "steps" and held[B.SHIFT] then
+            steps.report();
+        elseif page == "steps" then
             toast("Relecture");
             if not steps.safeScreen() then
                 mpc.engineMode.RequestModeChange(modeMain);

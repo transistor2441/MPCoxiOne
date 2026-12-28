@@ -253,7 +253,7 @@ do
     seq.pad, seq.lane = 7, 7; seq.changed = M.now; run(900); eq("a pad hit on the MPC is followed", text(11, 113, 3), "A07");
     -- the end of the clip, stopped: guessed
     click(B.RIGHT); run(4000); eq("bar 2", title(), "STEPS 2/? A01-A08"); eq("bar 2 read", rowText(1), "x..x..x........."); pad(15, 7); run(500); check("edits land in bar 2", seq.notes[M.noteKey(1, 1, 16)]);
-    click(B.RIGHT); run(6000); eq("there is no bar 3", title(), "STEPS 2/? A01-A08"); check("the MPC shows bar 2 too", seq.bar == 1); click(B.RIGHT); eq("asks before going on", toastText(), "Fin ? Encore pour forcer"); eq("still bar 2", title(), "STEPS 2/? A01-A08");
+    click(B.RIGHT); run(6000); eq("there is no bar 3", title(), "STEPS 2/? A01-A08"); check("the MPC shows bar 2 too", seq.bar == 1); click(B.RIGHT); for _ = 1, 60 do run(100); if toastText():sub(1, 3) == "Fin" then break; end; end; eq("asks before going on", toastText(), "Fin ? Encore pour forcer"); run(4000); eq("still bar 2", title(), "STEPS 2/? A01-A08");
     pad(1, 7); run(500); check("edits still land in bar 2", seq.notes[M.noteKey(1, 1, 2)]); pad(1, 7); run(500);
     click(B.LEFT); run(200); eq("bar 1 at once from memory", rowText(1), "x...x...x...x..."); run(3000);
     click(B.UP); run(4000); eq("next 8 pads", title(), "STEPS 1/? A09-A16"); check("A09 read", lit(9, 2)); click(B.DOWN); run(4000);
@@ -263,7 +263,7 @@ do
     run(6000); local seen, wrong = {}, 0;
     for _ = 1, 240 do run(50); local h, at = head(4), seq.abs // 240 % 32; if h then seen[h] = true; if at // 16 ~= 0 and at ~= 16 or math.abs(h - 1 - at % 16) > 1 and at ~= 16 then wrong = wrong + 1; end end end
     local k = 0; for _ in pairs(seen) do k = k + 1; end; check("the playhead runs through bar 1", k >= 15, k); eq("and never while bar 2 plays", wrong, 0);
-    before = seq.presses; click(B.RIGHT); run(300); eq("bar 2 from memory while playing", rowText(1), "x..x..x........x"); run(3000); click(B.RIGHT); eq("no bar 3", toastText(), "Fin du clip: 2 mesures"); eq("right arrow off", hw.bled(LED.RIGHT or 50), false); click(B.LEFT); run(2000); eq("turning bars presses no pad", seq.presses, before);
+    before = seq.presses; click(B.RIGHT); run(300); eq("bar 2 from memory while playing", rowText(1), "x..x..x........x"); run(3000); click(B.RIGHT); eq("no bar 3", toastText(), "Fin: 2 mes. Encore ?"); eq("right arrow off", hw.bled(LED.RIGHT or 50), false); click(B.LEFT); run(2000); eq("turning bars presses no pad", seq.presses, before);
     eq("never an audible press while playing", seq.cuts, 0);
     seq.bars = 3; run(40000); eq("a longer clip is noticed", title(), "STEPS 1/3 A01-A08"); seq.bars = 2; run(40000); eq("a shorter one too", title(), "STEPS 1/2 A01-A08");
     seq.start = seq.abs // 3840 * 3840 + 3840; run(15000); eq("a relaunched clip keeps its length", title(), "STEPS 1/2 A01-A08"); wrong = 0; for _ = 1, 160 do run(50); local h, at = head(4), (seq.abs - seq.start) // 240 % 32; if h and at > 16 then wrong = wrong + 1; end end; eq("and its playhead", wrong, 0);
@@ -276,9 +276,28 @@ do
         before = seq.cuts; click(B.LEFT); run(2000); click(B.RIGHT); run(2000); click(B.LEFT); run(1000); eq(kind .. ": then none", seq.cuts, before); stop(); run(3000);
     end
     seq.quiet = "works"; click(B.SEQ1); oxiOneMpc.OnUnload(); M.sync(); run(100); oxiOneMpc.OnLoad(); M.sync(); run(3000); seq.pad, seq.lane = 3, 3; click(B.SEQ2); run(5000);
+    -- as played: a one bar clip made from the OXI, then made longer on the MPC, on its clip screen
+    local function fresh(playing) stop(); click(B.SEQ1); for key in pairs(seq.notes) do if key:sub(1, 4) == "0:4:" then seq.notes[key] = nil; end end; seq.bars = 1; seq.selected = { 0, 4 }; clipState(4, playing and 4 or 2); model.playing = playing; seq.position, seq.abs, seq.start = 0, 0, 0; M.sync(); model.mode = "Main Mode"; click(B.SEQ2); run(3000); end
+    for _, playing in ipairs({ false, true }) do
+        local at = playing and "playing: " or "stopped: ";
+        fresh(playing); pad(0, 6); run(600); pad(4, 5); run(600); check(at .. "writes at once", seq.notes[M.noteKey(2, 0, 1)] and seq.notes[M.noteKey(3, 0, 5)]); run(10000); if not playing then click(B.RIGHT); run(6000); eq(at .. "one bar", title(), "STEPS 1/? A01-A08"); end;
+        if playing then eq(at .. "one bar", title(), "STEPS 1/1 A01-A08"); end
+        model.mode = "Clip Editor"; M.sync(); run(1000); seq.bars = 2; run(playing and 20000 or 3000);
+        pad(8, 4); run(900); check(at .. "writes on another pad", seq.notes[M.noteKey(4, 0, 9)]); 
+        if playing then
+            eq(at .. "two bars", title(), "STEPS 1/2 A01-A08");
+            local hits, late = 0, 0; for _ = 1, 160 do run(50); local h = head(8); if h then hits = hits + 1; if (seq.abs - seq.start) // 240 % 32 > 16 then late = late + 1; end end end; check(at .. "the playhead shows", hits > 60, hits); eq(at .. "only on its bar", late, 0);
+        end
+        click(B.RIGHT); run(4500); eq(at .. "goes to bar 2", title(), playing and "STEPS 2/2 A01-A08" or "STEPS 2/? A01-A08");
+        pad(2, 3); run(900); check(at .. "writes in bar 2", seq.notes[M.noteKey(5, 1, 3)]);
+    end
+    for i, screen in ipairs({ "Pad Mute", "Clip Matrix", "Step Sequencer", "Next Sequence" }) do
+        model.mode = screen; M.sync(); run(1000); local n = count(); pad(3, 1 + i % 2); run(1200); eq(screen .. ": writes from Main", model.mode, "Main Mode"); check(screen .. ": one note", math.abs(count() - n) == 1);
+    end
+    stop(); model.clips["0,4"] = nil; for key in pairs(seq.notes) do if key:sub(1, 4) == "0:4:" then seq.notes[key] = nil; end end; seq.selected = { 0, 1 }; seq.bars = 2; run(5000);
     model.dub = 2; M.sync(); run(300); pad(0, 0); eq("no reading while recording", toastText(), "Rec: ce pad seulement"); model.dub = 0; M.sync(); run(300);
     model.popup = "Save"; M.sync(); run(1000); pad(3, 7); eq("nothing under a window", toastText(), "Ferme d'abord la fenetre"); model.popup = "No Popup"; M.sync(); run(100);
-    seq.selected = { 0, 2 }; put(1, 0, { 2 }); run(5000); eq("another clip is read by itself", rowText(1), ".x.............."); seq.selected = { 0, 1 }; run(5000); eq("and back", rowText(1), "x...x...x...x...");
+    seq.selected = { 0, 2 }; put(1, 0, { 2 }); run(5000); down(B.SHIFT); click(B.SEQ2); up(B.SHIFT); eq("another clip is read by itself", rowText(1), ".x.............."); seq.selected = { 0, 1 }; run(5000); eq("and back", rowText(1), "x...x...x...x...");
     -- an empty slot: the first note makes the clip
     for _, slot in ipairs({ { 0, 3 }, { -1, -1 } }) do
         local at = "slot " .. slot[1] .. ": "; if slot[1] < 0 then model.cur = 0; end
@@ -290,7 +309,7 @@ do
     seq.size = false; click(B.SEQ2); run(5000); eq("works without the note count", rowText(1), "x...x...x...x..."); seq.size = true;
     seq.ignoreVirtual = true; click(B.SEQ2); run(6000); eq("works through the pad bank too", rowText(1), "x...x...x...x..."); seq.ignoreVirtual = false;
     seq.ignoreVirtual, seq.deaf = true, true; click(B.SEQ2); run(6000); local n = count(); pad(0, 2); run(600); eq("never writes on the wrong pad", count(), n); eq("and says so", toastText(), "Pad A06 non choisi"); seq.ignoreVirtual, seq.deaf = false, false;
-    model.mode = "Pad Mute"; M.sync(); pad(0, 2); run(500); eq("no pad pressed on a mute screen", toastText(), "MPC: ecran Main ou Grid"); click(B.SEQ1); run(300);
+    model.mode = "Pad Mute"; M.sync(); down(B.SHIFT); pad(0, 2); up(B.SHIFT); eq("no pad pressed on a mute screen", toastText(), "MPC: va sur l'ecran Main"); down(B.SHIFT); click(B.SEQ2); up(B.SHIFT); check("report", toastText():find("Pad Mute", 1, true), toastText()); click(B.SEQ1); run(300);
     model.mode = "Clip Matrix"; M.sync(); click(B.SEQ2); run(5000); eq("goes to Main to read", model.mode, "Main Mode"); eq("reads there", rowText(1), "x...x...x...x..."); click(B.SEQ1); eq("gives the screen back", model.mode, "Clip Matrix"); model.mode = "Main Mode"; click(B.SEQ2); run(3000);
     click(B.SEQ1); eq("back to the clips", header(), "P1-16 L1-6"); run(500); check("timer sleeps again", M.interval == nil); model.mode = "Browser"; M.sync();
 end

@@ -292,8 +292,8 @@ local function build(device)
                     return seq.shown[i] and "{ff0000}" or "{ffffff}"; end) }),
             pads = strict("pads", { virtual = virtual, CurrentBank = prop("CurrentBank", function() return model.bank; end, function(v) model.bank = v; end),
                 LastHitPad = slow(function() return seq.pad; end),
-                PressVirtual = slow(function(p, v) assert(p >= 1 and p <= 128 and v > 0 and v <= 1); assert(model.rec + model.dub == 0 or v > 0.5, "ghost note recorded"); assert(model.mode == "Main Mode" or model.mode == "Grid View", "pad pressed on screen " .. model.mode); if seq.ignoreVirtual then return; end; hit(p, v); end), ReleaseVirtual = slow(function() end),
-                Press = slow(function(p, v) assert(model.mode == "Main Mode" or model.mode == "Grid View", "pad pressed on screen " .. model.mode); if seq.deaf then return; end; hit(model.bank * 16 + p, v); end), Release = slow(function() end) }) }),
+                PressVirtual = slow(function(p, v) assert(p >= 1 and p <= 128 and v > 0 and v <= 1); assert(model.rec + model.dub == 0 or v > 0.5, "ghost note recorded"); assert(not ({ ["Pad Mute"] = 1, ["Track Mute"] = 1, ["Clip Matrix"] = 1, ["Step Sequencer"] = 1, ["Next Sequence"] = 1 })[model.mode], "pad pressed on screen " .. model.mode); if seq.ignoreVirtual then return; end; hit(p, v); end), ReleaseVirtual = slow(function() end),
+                Press = slow(function(p, v) assert(not ({ ["Pad Mute"] = 1, ["Track Mute"] = 1, ["Clip Matrix"] = 1, ["Step Sequencer"] = 1, ["Next Sequence"] = 1 })[model.mode], "pad pressed on screen " .. model.mode); if seq.deaf then return; end; hit(model.bank * 16 + p, v); end), Release = slow(function() end) }) }),
     });
 end
 
