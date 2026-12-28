@@ -88,7 +88,7 @@ local function clipState(c, r)
 end
 
 -- The MPC's step buttons: the last hit pad, one bar; the lights follow after 90 ms, each call costs 3 ms
-local seq = { pad = 1, bar = 0, notes = {}, changed = -1000, shown = {}, calls = 0, selected = { 0, 1 }, bars = 2, position = 0 };
+local seq = { pad = 1, bar = 0, notes = {}, changed = -1000, shown = {}, calls = 0, selected = { 0, 1 }, bars = 2, position = 0, lane = 1, abs = 0, start = 0, quiet = "works", presses = 0, cuts = 0, odd = -1000, size = true };
 M.seq = seq;
 local function noteKey(pad, bar, step) return seq.selected[1] .. ":" .. seq.selected[2] .. ":" .. pad .. ":" .. bar .. ":" .. step; end
 M.noteKey = noteKey;
@@ -96,10 +96,28 @@ local function touchSeq() seq.changed = M.now or 0; end
 local function slow(fn) return function(...) assert(model.popup == "No Popup", "native call under a popup"); seq.calls = seq.calls + 1; return fn(...); end end
 local function latch()
     if (M.now or 0) - seq.changed >= 90 then
-        for i = 1, 16 do seq.shown[i] = seq.notes[noteKey(seq.pad, seq.bar, i)] == true; end
+        for i = 1, 16 do seq.shown[i] = seq.notes[noteKey(seq.lane, seq.bar, i)] == true; end
     end
 end
 M.latch = latch;
+-- A press that selects a pad. Under MIDI velocity 1 it may select it without a sound ("works"), do nothing
+-- ("nothing"), or only change LastHitPad ("half")
+local function hit(p, v)
+    seq.presses = seq.presses + 1;
+    if v < 0.0039 then
+        if seq.quiet == "nothing" then return; end
+        seq.pad, seq.heard = p, v;
+        if seq.quiet == "works" then seq.lane = p; touchSeq(); end
+        return;
+    end
+    if model.playing then seq.cuts = seq.cuts + 1; end
+    seq.pad, seq.lane, seq.heard = p, p, v; touchSeq();
+end
+local function turn(by)
+    local bar = seq.bar + by;
+    if bar < 0 or bar >= seq.bars then seq.odd = M.now or 0; else seq.bar = bar; touchSeq(); end
+end
+local function sounding() local c = model.playing and clipAt(seq.selected[1], seq.selected[2]); return c and c.state == 4; end
 local ap = {};
 local function moveX(d) model.ox = math.max(0, math.min(128 - model.cols, model.ox + d)); end
 local function moveY(d) model.oy = math.max(1, model.minY, math.min(gridRows - model.rows, model.oy + d)); end
@@ -233,7 +251,7 @@ local function build(device)
             OverdubState = prop("OverdubState", function() return model.dub; end),
             TogglePlay = call("TogglePlay", function() model.playing = not model.playing; end), Stop = call("Stop", function() model.playing = false; model.rec, model.dub = 0, 0; end),
             JumpToBeginning = call("JumpToBeginning"), Record = call("Record", function() model.rec = model.playing and 2 or 1; end),
-            Overdub = call("Overdub", function() model.dub = model.playing and 2 or 1; end), PlayheadPosition = slow(function() return seq.position; end), RecordOff = call("RecordOff", function() model.rec, model.dub = 0, 0; end) }),
+            Overdub = call("Overdub", function() model.dub = model.playing and 2 or 1; end), PlayheadPosition = slow(function() return math.floor(seq.position); end), GetEndOrLoop = function() return 15360; end, GetLoopStart = function() return 0; end, RecordOff = call("RecordOff", function() model.rec, model.dub = 0, 0; end) }),
         project = strict("project", { BPM = prop("BPM", function() return model.bpm; end, function(v) model.bpm = v; end) }),
         tracks = strict("tracks", { normalTracks = normal, currentTrack = strict("currentTrack", {
             Name = prop("cur.Name", function() return cur() and cur().Name or ""; end), Index = prop("cur.Index", function() return model.cur; end),
@@ -249,25 +267,33 @@ local function build(device)
         clipMatrix = strict("clipMatrix", {
             StopAllClips = call("StopAllClips", function() for _, k in pairs(model.clips) do if k.state == 4 then k.state = 5; end end end),
             CreateClip = call("CreateClip", function(c, r) assert(not clipAt(c, r)); model.clips[c .. "," .. r] = { state = 2, colour = 0xFFFF0000, name = "" }; end),
+            SelectClip = call("matrix.SelectClip", function(c, r) seq.selected = { c, r }; touchSeq(); end),
             HasClip = function(c, r) return r == 0 or clipAt(c, r) ~= nil; end, GetRows = function() return gridRows; end,
             DeleteClip = call("DeleteClip", function(c, r) model.clips[c .. "," .. r] = nil; end),
             CopyClip = call("CopyClip", function(a, b, c, d) local k = assert(clipAt(a, b)); model.clips[c .. "," .. d] = { state = 2, colour = k.colour, name = k.name }; end),
+            selectedClip = strict("selectedClip", { events = strict("events", { GetSize = function()
+                if not seq.size then error("Event list does not exist"); end
+                local n, prefix = 0, seq.selected[1] .. ":" .. seq.selected[2] .. ":"; for k in pairs(seq.notes) do if k:sub(1, #prefix) == prefix then n = n + 1; end end; return n; end }) }),
             GetSelectedClipColumn = function() return seq.selected[1]; end, GetSelectedClipRow = function() return seq.selected[2]; end, CopyRow = call("CopyRow"), ClipIsPlaying = function(c, r) if r == 0 then return model.arrange[c] == true; end; local k = clipAt(c, r); return k ~= nil and k.state == 4; end,
             TriggerArrangeTrack = call("TriggerArrangeTrack", function(c)
                 assert(c >= 0 and c < #model.tracks, "no track"); model.arrange[c] = true;
                 for r = 1, gridRows - 1 do local k = clipAt(c, r); if k and k.state >= 3 then k.state = 2; end end
             end), InsertRowAndCapture = call("InsertRowAndCapture") }),
-        controlSurface = strict("controlSurface", { qlinks = q, tapTempo = strict("tapTempo", { Press = call("tapTempo.Press") }), stepSeqNext = strict("stepSeqNext", { Press = slow(function() seq.bar = math.min(seq.bars - 1, seq.bar + 1); touchSeq(); end) }),
-            stepSeqPrev = strict("stepSeqPrev", { Press = slow(function() seq.bar = math.max(0, seq.bar - 1); touchSeq(); end) }),
+        controlSurface = strict("controlSurface", { qlinks = q, tapTempo = strict("tapTempo", { Press = call("tapTempo.Press") }), stepSeqNext = strict("stepSeqNext", { Press = slow(function() turn(1); end) }),
+            stepSeqPrev = strict("stepSeqPrev", { Press = slow(function() turn(-1); end) }),
             stepSequencer = strict("stepSequencer", {
-                Tap = slow(function(i) assert(i >= 1 and i <= 16); local k = noteKey(seq.pad, seq.bar, i); seq.notes[k] = not seq.notes[k] or nil; touchSeq(); end),
+                Tap = slow(function(i) assert(i >= 1 and i <= 16); if not clipAt(seq.selected[1], seq.selected[2]) then return; end; local k = noteKey(seq.lane, seq.bar, i); seq.notes[k] = not seq.notes[k] or nil; touchSeq(); end),
                 LightRGBColour = slow(function(i) assert(i >= 1 and i <= 16);
-                    if model.playing and seq.position // 240 % 16 + 1 == i then return "{00ff00}"; end
+                    if (M.now or 0) - seq.odd < 400 then return i == 1 and "{ff0000}" or "{ffffff}"; end
+                    if sounding() then
+                        local at = (seq.abs - seq.start) // 240 % (seq.bars * 16);
+                        if at == seq.bar * 16 + i - 1 then return "{00ff00}"; end
+                    elseif seq.bar == 0 and i == 1 and (M.now or 0) // 250 % 2 == 0 then return "{00ff00}"; end
                     return seq.shown[i] and "{ff0000}" or "{ffffff}"; end) }),
             pads = strict("pads", { virtual = virtual, CurrentBank = prop("CurrentBank", function() return model.bank; end, function(v) model.bank = v; end),
                 LastHitPad = slow(function() return seq.pad; end),
-                PressVirtual = slow(function(p, v) assert(p >= 1 and p <= 128 and v > 0 and v <= 1); assert(model.rec + model.dub == 0 or v > 0.5, "ghost note recorded"); assert(model.mode == "Main Mode" or model.mode == "Grid View", "pad pressed on screen " .. model.mode); if seq.ignoreVirtual then return; end; seq.pad = p; seq.heard = v; touchSeq(); end), ReleaseVirtual = slow(function() end),
-                Press = slow(function(p, v) assert(model.mode == "Main Mode" or model.mode == "Grid View", "pad pressed on screen " .. model.mode); if seq.deaf then return; end; seq.pad = model.bank * 16 + p; touchSeq(); end), Release = slow(function() end) }) }),
+                PressVirtual = slow(function(p, v) assert(p >= 1 and p <= 128 and v > 0 and v <= 1); assert(model.rec + model.dub == 0 or v > 0.5, "ghost note recorded"); assert(model.mode == "Main Mode" or model.mode == "Grid View", "pad pressed on screen " .. model.mode); if seq.ignoreVirtual then return; end; hit(p, v); end), ReleaseVirtual = slow(function() end),
+                Press = slow(function(p, v) assert(model.mode == "Main Mode" or model.mode == "Grid View", "pad pressed on screen " .. model.mode); if seq.deaf then return; end; hit(model.bank * 16 + p, v); end), Release = slow(function() end) }) }),
     });
 end
 
@@ -302,7 +328,7 @@ end
 function M.tick()
     M.now = M.now + 1;
     latch();
-    if model.playing then seq.position = (seq.position + 1.92) % 15360; end
+    if model.playing then seq.position = (seq.position + 1.92) % 15360; seq.abs = seq.abs + 1.92; end
     if M.interval and M.now >= M.due then M.due = M.now + M.interval; local before = seq.calls; oxiOneMpc.HandleTimer(); M.sync(); M.worstTick = math.max(M.worstTick or 0, seq.calls - before); end
 end
 return M;
