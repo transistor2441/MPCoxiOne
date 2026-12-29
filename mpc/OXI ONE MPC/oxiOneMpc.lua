@@ -30,7 +30,7 @@ local settings = {
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.10";
+local scriptRevision = "1.11";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -42,7 +42,8 @@ local sysexHead = string.char(0x7D, 0x4F, 0x58);
 local cmdAlive, cmdConfig, cmdPads, cmdButtons = 0x01, 0x02, 0x03, 0x04;
 local cmdText, cmdBar, cmdTransport, cmdPadRoute, cmdBye = 0x05, 0x06, 0x07, 0x08, 0x09;
 local cmdOverlay = 0x0A;
-local ovlFull, ovlDim, ovlOff = 0x10, 0x20, 0x30;
+local ovlFull, ovlOff = 0x10, 0x30;
+local ovlBank = { [2] = 0x40, [4] = 0x50, [6] = 0x60 };   -- banques C, E, G (firmware 1.3)
 local solid, pulse, blink, fast = 0, 1, 2, 3;
 local txtHeader, txtInfo, txtTag, txtToast, txtName, txtValue = 0, 1, 2, 3, 4, 8;
 local padsPerMessage = 48;         -- 48 x 5 octets : sous la limite de 256 du firmware
@@ -408,8 +409,9 @@ end
 
 -- Couleurs de MPCtakt : sur une piste dont le nom contient settings.taktName, la page Pads montre
 -- les couleurs que le sampler envoie lui-meme a l'OXI (son option "OXI Colors"). Banque A : les
--- sons ; C, E et G : les actions, plus sombres ; B, D, F et H : eteintes, car elles melangent des
--- sons et des actions. Le firmware ne les montre que tant qu'elles arrivent : sans MPCtakt, ou
+-- sons ; C, E et G : les actions de la page ouverte dans MPCtakt, dessinees par lui (firmware 1.3,
+-- MPCtakt 0.52 ; avant, la couleur du pad assombrie) ; B, D, F et H : eteintes, car elles melangent
+-- des sons et des actions. Le firmware ne les montre que tant qu'elles arrivent : sans MPCtakt, ou
 -- avec l'option coupee, la page garde les couleurs de la MPC.
 local function isTaktTrack()
     local name = tostring(mpc.tracks.currentTrack.Name.value or ""):lower();
@@ -427,7 +429,7 @@ local function sendOverlay()
         if on then
             local vp = virtualPad(note % columns, note // columns);
             local bank, pad = vp // 16, vp % 16;
-            v = bank == 0 and (ovlFull | pad) or bank % 2 == 0 and (ovlDim | pad) or ovlOff;
+            v = bank == 0 and (ovlFull | pad) or ovlBank[bank] and (ovlBank[bank] | pad) or ovlOff;
         end
         values[#values + 1] = string.char(v);
     end
@@ -2080,8 +2082,8 @@ local pressed = {
             setPage("steps");
         end
     end,
-    [B.SEQ3] = function() toast("Effets: plus tard"); end,
-    [B.SEQ4] = function() toast("Generatif: etape 3"); end,
+    [B.SEQ3] = function() toast("Generatif: etape 3"); end,
+    [B.SEQ4] = function() toast("Effets: plus tard"); end,
     [B.KEYBOARD] = function() setPage(page == "pads" and "clips" or "pads"); end,
     [B.ARRANGER] = toggleLaunchView,
     [B.MOD] = function() setEncoders(encoderMode == "mix" and "qlinks" or "mix", qlinkBank); end,

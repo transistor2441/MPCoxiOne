@@ -235,6 +235,18 @@ local a01 = led(0, 7); check("A01 in the sampler's colour", a01[1] > a01[2] and 
 check("A05 without sound is dark", dark(0, 6)); check("B01 is dark", dark(4, 7)); check("F01 is dark", dark(4, 3));
 check("C01 is dimmer", sum(8, 7) > 0 and sum(8, 7) < sum(0, 7)); check("E01 and G01 too", sum(0, 3) > 0 and sum(0, 3) < sum(0, 7) and sum(8, 3) > 0);
 shot("pads mpctakt");
+local function takt2(banks)
+    local t = { "\xF0\x7D\x4F\x58\x0B\x02" };
+    for b = 1, 4 do for k = 1, 16 do local c = banks[b][k]; t[#t + 1] = string.char(c[1], c[2], c[3]); end end
+    hw.midi(table.concat(t) .. "\xF7");
+end
+local b4 = { tc, {}, {}, {} }; for k = 1, 16 do b4[2][k] = { 0, 0, 100 }; b4[3][k] = { 0, 100, 0 }; b4[4][k] = k == 1 and { 0, 0, 0 } or { 100, 100, 0 }; end
+takt2(b4); run(60);
+local c01, e01 = led(8, 7), led(0, 3);
+check("format 2: bank C in its own colour", c01[3] > 0 and c01[1] == 0 and c01[2] == 0, table.concat(c01, ","));
+check("format 2: bank E too", e01[2] > 0 and e01[1] == 0 and e01[3] == 0, table.concat(e01, ","));
+check("format 2: dark where the sampler says so", dark(8, 3)); check("format 2: bank A unchanged", same(led(0, 7), a01));
+takt(tc); run(60); check("format 1 again: bank C dimmed A", sum(8, 7) > 0 and led(8, 7)[1] > 0);
 hw.pad(0, 7, true); run(30); local p = led(0, 7); check("a pressed pad is still white", p[1] == p[2] and p[3] >= p[1] and p[1] > 0, table.concat(p, ",")); hw.pad(0, 7, false); run(80);
 click(B.MUTE); run(60); check("not in Pad Mute", same(led(0, 7), mpcA01)); click(B.MUTE); run(60);
 check("back after Pad Mute", same(led(0, 7), a01));

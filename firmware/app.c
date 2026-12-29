@@ -73,7 +73,8 @@ static bool route_direct;
 static uint8_t direct_velocity = 100;
 
 static uint8_t overlay[PADS];       /* OVL_ values from the script */
-static uint8_t ext_rgb[16][3];      /* the sampler's pad colours */
+static uint8_t ext_rgb[4][16][3];   /* the sampler's colours: banks A, C, E, G */
+static bool ext_banks;              /* format 2: all four banks came */
 static uint32_t ext_at;
 static bool ext_seen;
 
@@ -206,11 +207,17 @@ static void handle_sysex(const uint8_t *m, size_t len)
     uint8_t cmd = m[4];
 
     if (cmd == CMD_EXT_COLOURS) {       /* not the script: keeps no link alive */
-        if (n >= 1 + 16 * 3 && d[0] == EXT_COLOURS_FORMAT) {
+        if (n >= 1 + 4 * 16 * 3 && d[0] == EXT_COLOURS_BANKS) {
             memcpy(ext_rgb, d + 1, sizeof(ext_rgb));
-            ext_at = system_millis();
-            ext_seen = true;
+            ext_banks = true;
+        } else if (n >= 1 + 16 * 3 && d[0] == EXT_COLOURS_FORMAT) {
+            memcpy(ext_rgb[0], d + 1, sizeof(ext_rgb[0]));
+            ext_banks = false;
+        } else {
+            return;
         }
+        ext_at = system_millis();
+        ext_seen = true;
         return;
     }
 
@@ -532,8 +539,17 @@ static bool overlay_colour(int i, uint32_t now, pad_colour_t *c)
     if (v == OVL_NONE || !ext_seen || now - ext_at > EXT_TIMEOUT_MS) {
         return false;
     }
-    const uint8_t *rgb = ext_rgb[v & 0x0F];
-    switch (v & 0xF0) {
+    const uint8_t *rgb = ext_rgb[0][v & 0x0F];
+    uint8_t role = v & 0xF0;
+    if (role >= OVL_BANK_C && role <= OVL_BANK_G) {
+        if (ext_banks) {
+            rgb = ext_rgb[1 + ((role - OVL_BANK_C) >> 4)][v & 0x0F];
+            role = OVL_FULL;
+        } else {
+            role = OVL_DIM;
+        }
+    }
+    switch (role) {
     case OVL_FULL:
         *c = (pad_colour_t){MODE_SOLID, rgb[0], rgb[1], rgb[2]};
         return true;

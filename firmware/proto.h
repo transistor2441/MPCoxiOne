@@ -39,18 +39,23 @@
 /*
  * From another program on the MPC, not from the script: the 16 pad colours of the MPCtakt sampler
  * (github.com/transistor2441/MPCtakt), sent about every 2 s while its option "OXI Colors" is on.
- * <1> 16 x <r> <g> <b>. It does not count as the script's heartbeat. The script says with CMD_OVERLAY
+ * Format 1: <1> 16 x <r> <g> <b>, the pads' colours. Format 2 (MPCtakt 0.52): <2> 64 x <r> <g> <b>: banks A, C, E
+ * and G, each drawn by MPCtakt after what it does on the page it shows. It does not count as the script's heartbeat. The script says with CMD_OVERLAY
  * which pads show them; they are shown only while they keep coming (EXT_TIMEOUT_MS in app.c).
  * Both are additions: an older script or an older MPCtakt simply never sends them.
  */
 #define CMD_EXT_COLOURS     0x0B
 #define EXT_COLOURS_FORMAT  1
+#define EXT_COLOURS_BANKS   2       /* the format with 4 banks */
 
 /* CMD_OVERLAY values: the script's own colour, or one of the sampler's 16 pads (low 4 bits). */
 #define OVL_NONE            0x00
 #define OVL_FULL            0x10    /* the pad's colour */
 #define OVL_DIM             0x20    /* the pad's colour, dimmed */
 #define OVL_OFF             0x30    /* dark */
+#define OVL_BANK_C          0x40    /* bank C's colour (format 2), else the pad's colour dimmed */
+#define OVL_BANK_E          0x50
+#define OVL_BANK_G          0x60
 
 enum { MODE_SOLID, MODE_PULSE, MODE_BLINK, MODE_FAST, MODE_COUNT };
 
