@@ -102,6 +102,14 @@ vue Lancement.
 Les 128 pads de la piste : banques A à D en bas, E à H en haut. Shift = vélocité 127. Mute ouvre l'écran
 Pad Mute de la MPC. Les flèches 16 et 64 changent de piste.
 
+**Couleurs de MPCtakt** (firmware 1.2 et script 1.10). Le sampler
+[MPCtakt](https://github.com/transistor2441/MPCtakt) envoie lui-même ses 16 couleurs de pads à l'OXI quand
+son option **OXI Colors** (page MIDI) est allumée. Sur une piste dont le nom contient « MPCtakt », la page
+Pads les montre : banque A en pleine couleur (les sons), banques C, E et G plus sombres (les actions de
+MPCtakt), banques B, D, F et H éteintes. Ailleurs, dans l'écran Pad Mute, ou 5 secondes après le dernier
+envoi de MPCtakt (option coupée, plugin retiré), la page reprend les couleurs de la MPC. Allume l'option
+dans une seule instance de MPCtakt. Réglages `taktColours` et `taktName` en haut du script.
+
 ### Page Steps (bouton 2)
 
 La grille du clip sélectionné : 8 pads de la MPC (le plus grave en bas) × 16 steps, une mesure à la fois. Les

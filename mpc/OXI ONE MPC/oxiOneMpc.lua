@@ -23,12 +23,14 @@ local settings = {
     quietLevel = 0.003,       -- la meme chose sans aucun son, si la MPC l'accepte (essaye tout seul)
     readLevel = 0.01,         -- page Steps : force (0 a 1) des frappes qui choisissent un pad pour le lire
     qlinkColumns = true,      -- true : memes groupes de 4 Q-Links que la MPC ; false : par lignes
+    taktColours = true,       -- page Pads : les couleurs du sampler MPCtakt (son option "OXI Colors")
+    taktName = "MPCtakt",     -- ... sur les pistes dont le nom contient ce texte
 };
 
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.9";
+local scriptRevision = "1.10";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -39,6 +41,8 @@ local ccEncoder, ccHello = 16, 119;
 local sysexHead = string.char(0x7D, 0x4F, 0x58);
 local cmdAlive, cmdConfig, cmdPads, cmdButtons = 0x01, 0x02, 0x03, 0x04;
 local cmdText, cmdBar, cmdTransport, cmdPadRoute, cmdBye = 0x05, 0x06, 0x07, 0x08, 0x09;
+local cmdOverlay = 0x0A;
+local ovlFull, ovlDim, ovlOff = 0x10, 0x20, 0x30;
 local solid, pulse, blink, fast = 0, 1, 2, 3;
 local txtHeader, txtInfo, txtTag, txtToast, txtName, txtValue = 0, 1, 2, 3, 4, 8;
 local padsPerMessage = 48;         -- 48 x 5 octets : sous la limite de 256 du firmware
@@ -104,6 +108,7 @@ local queuedMutes = {};            -- piste -> true, appliques en relachant Mute
 local parts = {};                  -- cle -> fonction qui redessine cette partie
 local padCache, buttonCache, textCache = {}, {}, {};
 local barCache, transportCache, routeCache = {}, nil, nil;
+local overlayCache = nil;
 local pendingPads, pendingButtons = {}, {};
 local bound = {};                  -- groupe -> liste des proprietes ecoutees
 local mappedQLinks = {};           -- { cc, ... }
@@ -399,6 +404,34 @@ local function paintVirtual(column, row)
     if page ~= "pads" then return; end
     local argb = int(mpc.controlSurface.pads.virtual[virtualPad(column, row)].Colour.value) & fullArgb;
     setPad(column, row, argb == 0 and off or colourOf(argb, 0.7));
+end
+
+-- Couleurs de MPCtakt : sur une piste dont le nom contient settings.taktName, la page Pads montre
+-- les couleurs que le sampler envoie lui-meme a l'OXI (son option "OXI Colors"). Banque A : les
+-- sons ; C, E et G : les actions, plus sombres ; B, D, F et H : eteintes, car elles melangent des
+-- sons et des actions. Le firmware ne les montre que tant qu'elles arrivent : sans MPCtakt, ou
+-- avec l'option coupee, la page garde les couleurs de la MPC.
+local function isTaktTrack()
+    local name = tostring(mpc.tracks.currentTrack.Name.value or ""):lower();
+    return name:find(tostring(settings.taktName):lower(), 1, true) ~= nil;
+end
+
+local function sendOverlay()
+    local on = settings.taktColours and page == "pads" and mpc.engineMode.CurrentMode.value ~= modePadMute
+        and isTaktTrack();
+    if overlayCache == on then return; end
+    overlayCache = on;
+    local values = {};
+    for note = 0, columns * 8 - 1 do
+        local v = 0;
+        if on then
+            local vp = virtualPad(note % columns, note // columns);
+            local bank, pad = vp // 16, vp % 16;
+            v = bank == 0 and (ovlFull | pad) or bank % 2 == 0 and (ovlDim | pad) or ovlOff;
+        end
+        values[#values + 1] = string.char(v);
+    end
+    send(cmdOverlay, string.char(0) .. table.concat(values));
 end
 
 -- Page Steps ------------------------------------------------------------------------------------
@@ -1314,6 +1347,7 @@ end
 -- Ecran et boutons -----------------------------------------------------------------------------
 
 local function paintHeader()
+    sendOverlay();                 -- la piste, la page ou le mode ont pu changer
     if page == "pads" then
         setText(txtHeader, mpc.engineMode.CurrentMode.value == modePadMute and "PADS: MUTES" or "PADS A-H", 16);
     elseif page == "steps" then
@@ -1953,6 +1987,7 @@ local function sendRoute()
         routeCache = spec;
         send(cmdPadRoute, spec);
     end
+    sendOverlay();
 end
 
 local function setPage(newPage)
@@ -2092,7 +2127,7 @@ end
 
 local function sendEverything()
     padCache, buttonCache, textCache, barCache = {}, {}, {}, {};
-    transportCache, routeCache = nil, nil;
+    transportCache, routeCache, overlayCache = nil, nil, nil;
     pendingPads, pendingButtons = {}, {};
     -- La configuration d'abord : elle dit a l'OXI qu'un envoi complet commence
     send(cmdAlive, string.char(protocolVersion));
@@ -2150,7 +2185,7 @@ local function resetState()
     trackEncoders, trackTargets = {}, {};
     steps.clips, steps.jobs, steps.key, steps.lane, steps.home, steps.check = {}, {}, nil, nil, nil, nil;
     padCache, buttonCache, textCache, barCache = {}, {}, {}, {};
-    transportCache, routeCache = nil, nil;
+    transportCache, routeCache, overlayCache = nil, nil, nil;
     pendingPads, pendingButtons = {}, {};
 end
 

@@ -34,6 +34,23 @@
 #define CMD_TRANSPORT       0x07    /* <playing> <record: 0 off, 1 primed, 2 on> <BPM x 10, 14 bits, high first> */
 #define CMD_PAD_ROUTE       0x08    /* <0 script, 1 direct> <velocity for direct> */
 #define CMD_BYE             0x09    /* the script is being unloaded */
+#define CMD_OVERLAY         0x0A    /* <first note> n x <value>: which pads show the sampler's colours (below) */
+
+/*
+ * From another program on the MPC, not from the script: the 16 pad colours of the MPCtakt sampler
+ * (github.com/transistor2441/MPCtakt), sent about every 2 s while its option "OXI Colors" is on.
+ * <1> 16 x <r> <g> <b>. It does not count as the script's heartbeat. The script says with CMD_OVERLAY
+ * which pads show them; they are shown only while they keep coming (EXT_TIMEOUT_MS in app.c).
+ * Both are additions: an older script or an older MPCtakt simply never sends them.
+ */
+#define CMD_EXT_COLOURS     0x0B
+#define EXT_COLOURS_FORMAT  1
+
+/* CMD_OVERLAY values: the script's own colour, or one of the sampler's 16 pads (low 4 bits). */
+#define OVL_NONE            0x00
+#define OVL_FULL            0x10    /* the pad's colour */
+#define OVL_DIM             0x20    /* the pad's colour, dimmed */
+#define OVL_OFF             0x30    /* dark */
 
 enum { MODE_SOLID, MODE_PULSE, MODE_BLINK, MODE_FAST, MODE_COUNT };
 

@@ -219,6 +219,33 @@ click(B.RIGHT); eq("arrows change the track here", model.cur, 7);
 hw.pad(2, 7, true); run(20); click(B.SEQ1); hw.pad(2, 7, false); run(20); check("a pad held across pages is let go", M.toPads[#M.toPads][1] == false and M.toPads[#M.toPads][2] == 2);
 check("clips page again", hw.bled(LED.SEQ1) and not dark(0, 0));
 
+-- MPCtakt's colours on the Pads page (sent by the sampler itself, not by the script)
+local function takt(cols)
+    local t = { "\xF0\x7D\x4F\x58\x0B\x01" };
+    for k = 1, 16 do t[#t + 1] = string.char(cols[k][1], cols[k][2], cols[k][3]); end
+    hw.midi(table.concat(t) .. "\xF7");
+end
+local function same(a, b) return a[1] == b[1] and a[2] == b[2] and a[3] == b[3]; end
+local tc = {}; for k = 1, 16 do tc[k] = k == 5 and { 0, 0, 0 } or { 120, 4 * k, 0 }; end
+click(B.KEYBOARD); run(100); local mpcA01, mpcB01 = led(0, 7), led(4, 7);
+takt(tc); run(60); check("sampler colours alone change nothing", same(led(0, 7), mpcA01));
+local trackName = model.tracks[model.cur + 1].Name;
+model.tracks[model.cur + 1].Name = "Drums MPCtakt"; M.sync(); run(100); takt(tc); run(60);
+local a01 = led(0, 7); check("A01 in the sampler's colour", a01[1] > a01[2] and a01[2] > 0 and a01[3] == 0, table.concat(a01, ","));
+check("A05 without sound is dark", dark(0, 6)); check("B01 is dark", dark(4, 7)); check("F01 is dark", dark(4, 3));
+check("C01 is dimmer", sum(8, 7) > 0 and sum(8, 7) < sum(0, 7)); check("E01 and G01 too", sum(0, 3) > 0 and sum(0, 3) < sum(0, 7) and sum(8, 3) > 0);
+shot("pads mpctakt");
+hw.pad(0, 7, true); run(30); local p = led(0, 7); check("a pressed pad is still white", p[1] == p[2] and p[3] >= p[1] and p[1] > 0, table.concat(p, ",")); hw.pad(0, 7, false); run(80);
+click(B.MUTE); run(60); check("not in Pad Mute", same(led(0, 7), mpcA01)); click(B.MUTE); run(60);
+check("back after Pad Mute", same(led(0, 7), a01));
+run(5500); check("the MPC's colours once the sampler stops", same(led(0, 7), mpcA01) and same(led(4, 7), mpcB01));
+takt(tc); run(60); check("and its colours when it starts again", same(led(0, 7), a01));
+model.tracks[model.cur + 1].Name = trackName; M.sync(); run(100); check("another track: the MPC's colours", same(led(0, 7), mpcA01));
+model.tracks[model.cur + 1].Name = "MPCTAKT 2"; M.sync(); run(100); takt(tc); run(60); check("name in any case", same(led(0, 7), a01));
+click(B.SEQ1); run(100); takt(tc); run(60); check("clips page untouched", not dark(0, 0)); click(B.KEYBOARD); run(100);
+check("pads page again", same(led(0, 7), a01));
+model.tracks[model.cur + 1].Name = trackName; M.sync(); click(B.SEQ1); run(5500);
+
 -- Transport and the rest
 click(B.STOP); check("stop", not model.playing); click(B.STOP); eq("stop twice: beginning", last(), "JumpToBeginning");
 down(B.SHIFT); click(B.STOP); eq("Shift + Stop", last(), "StopAllClips"); click(B.PLAY); eq("tap tempo", last(), "tapTempo.Press"); up(B.SHIFT);
@@ -330,7 +357,7 @@ model.tracks[1].Mute = true; model.clips["1,1"] = { state = 2, colour = 0xFF00FF
 attached = false; hw.usb(false); run(30); eq("cable out", text(24, 4, 24), "Branche l'USB sur la MPC"); oxiOneMpc.OnUnload(); eq("no listener left", M.listenerCount(), 0);
 check("no mapping left", not next(M.map.script) and not next(M.map.scriptCC) and not next(M.map.virtual) and not next(M.map.qlink));
 plug(); run(1700); eq("cable back in", header(), "P1-16 L1-6"); check("colours back", not dark(1, 0));
-oxiOneMpc.OnUnload(); run(50); eq("script unloaded: waiting", text(18, 1, 25), "USB ok, attente du script"); oxiOneMpc.OnLoad(); run(1700); eq("script reloaded", header(), "P1-16 L1-6");
+oxiOneMpc.OnUnload(); run(50); eq("script unloaded: waiting", text(18, 1, 25), "USB ok, attente du script"); takt(tc); run(60); eq("the sampler's colours keep no link alive", text(18, 1, 25), "USB ok, attente du script"); oxiOneMpc.OnLoad(); run(1700); eq("script reloaded", header(), "P1-16 L1-6");
 click(B.KEYBOARD); hw.pad(0, 7, true); run(20); local keep = attached; attached = true; M.interval = nil; local hc = oxiOneMpc.HandleMIDICC; oxiOneMpc.HandleMIDICC = function() end; run(8000);
 eq("MPC stops answering: waiting", text(18, 1, 25), "USB ok, attente du script"); check("held pad let go", M.toPads[#M.toPads][1] == false); hw.pad(0, 7, false); oxiOneMpc.HandleMIDICC = hc; run(1700); eq("and recovers by itself", header(), "PADS A-H"); click(B.SEQ1);
 -- Congested USB: nothing may be lost

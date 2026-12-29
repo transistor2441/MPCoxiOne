@@ -37,6 +37,7 @@
 #define REST_AFTER_MS       (3u * 60u * 1000u)   /* the pads, to half */
 #define TREND_SAMPLE_MS     60000u
 #define TREND_SAMPLES       10
+#define EXT_TIMEOUT_MS      5000    /* the sampler's colours are dropped when they stop coming */
 
 /*
  * Most the pad LEDs may draw together, as the sum of all their levels. An
@@ -70,6 +71,11 @@ static bool toast_on;
 
 static bool route_direct;
 static uint8_t direct_velocity = 100;
+
+static uint8_t overlay[PADS];       /* OVL_ values from the script */
+static uint8_t ext_rgb[16][3];      /* the sampler's pad colours */
+static uint32_t ext_at;
+static bool ext_seen;
 
 static uint8_t cfg_pads = 45;       /* percent */
 static uint8_t cfg_buttons = 1;     /* 0-7 */
@@ -149,6 +155,7 @@ static void clear_surface(void)
     playing = false;
     recording = 0;
     route_direct = false;
+    memset(overlay, 0, sizeof(overlay));
 }
 
 static void unlink_script(void)
@@ -197,6 +204,15 @@ static void handle_sysex(const uint8_t *m, size_t len)
     const uint8_t *d = &m[SYX_HEAD];
     size_t n = len - SYX_HEAD - 1;      /* without F7 */
     uint8_t cmd = m[4];
+
+    if (cmd == CMD_EXT_COLOURS) {       /* not the script: keeps no link alive */
+        if (n >= 1 + 16 * 3 && d[0] == EXT_COLOURS_FORMAT) {
+            memcpy(ext_rgb, d + 1, sizeof(ext_rgb));
+            ext_at = system_millis();
+            ext_seen = true;
+        }
+        return;
+    }
 
     if (cmd == CMD_BYE) {
         unlink_script();
@@ -261,6 +277,13 @@ static void handle_sysex(const uint8_t *m, size_t len)
             uint16_t bpm = (uint16_t)(d[2] << 7 | d[3]);
             if (bpm >= 200 && bpm <= 9999) {
                 bpm10 = bpm;
+            }
+        }
+        break;
+    case CMD_OVERLAY:
+        if (n >= 1) {
+            for (size_t i = 1; i < n && d[0] + i - 1 < PADS; i++) {
+                overlay[d[0] + i - 1] = d[i];
             }
         }
         break;
@@ -502,6 +525,29 @@ static unsigned mode_brightness(uint8_t mode, uint8_t phase)
     }
 }
 
+/* The sampler's colour for this pad, if the script asked for it and the colours are recent. */
+static bool overlay_colour(int i, uint32_t now, pad_colour_t *c)
+{
+    uint8_t v = overlay[i];
+    if (v == OVL_NONE || !ext_seen || now - ext_at > EXT_TIMEOUT_MS) {
+        return false;
+    }
+    const uint8_t *rgb = ext_rgb[v & 0x0F];
+    switch (v & 0xF0) {
+    case OVL_FULL:
+        *c = (pad_colour_t){MODE_SOLID, rgb[0], rgb[1], rgb[2]};
+        return true;
+    case OVL_DIM:
+        *c = (pad_colour_t){MODE_SOLID, (uint8_t)(rgb[0] * 3 / 10), (uint8_t)(rgb[1] * 3 / 10), (uint8_t)(rgb[2] * 3 / 10)};
+        return true;
+    case OVL_OFF:
+        *c = (pad_colour_t){0};
+        return true;
+    default:
+        return false;
+    }
+}
+
 static void render_pads(uint32_t now, uint8_t phase)
 {
     static uint8_t next[PADS][3];
@@ -511,6 +557,9 @@ static void render_pads(uint32_t now, uint8_t phase)
     for (int i = 0; i < PADS; i++) {
         int x = i % PADS_COLUMNS, y = i / PADS_COLUMNS;
         pad_colour_t c = pads[i];
+        if (linked) {
+            overlay_colour(i, now, &c);
+        }
         unsigned bright = mode_brightness(c.mode, phase);
         if (pad_pressed(x, y)) {
             c = (pad_colour_t){MODE_SOLID, 100, 100, 100};
