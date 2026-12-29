@@ -38,6 +38,8 @@
 #define TREND_SAMPLE_MS     60000u
 #define TREND_SAMPLES       10
 #define EXT_TIMEOUT_MS      5000    /* the sampler's colours are dropped when they stop coming */
+#define REMOTE_TIMEOUT_MS   3000    /* page 3: the plugin's pads and texts, while they keep coming */
+#define REMOTE_PING_MS      1000
 
 /*
  * Most the pad LEDs may draw together, as the sum of all their levels. An
@@ -70,6 +72,12 @@ static uint32_t toast_at;
 static bool toast_on;
 
 static bool route_direct;
+static bool route_remote;           /* page 3 */
+static uint8_t remote_rgb[PADS][3];
+static char remote_texts[TXT_COUNT][TEXT_MAX + 1];
+static uint8_t remote_bars[ENC_COUNT];
+static uint32_t remote_at, remote_ping_at;
+static bool remote_seen;
 static uint8_t direct_velocity = 100;
 
 static uint8_t overlay[PADS];       /* OVL_ values from the script */
@@ -156,7 +164,12 @@ static void clear_surface(void)
     playing = false;
     recording = 0;
     route_direct = false;
+    route_remote = false;
     memset(overlay, 0, sizeof(overlay));
+    memset(remote_rgb, 0, sizeof(remote_rgb));
+    memset(remote_texts, 0, sizeof(remote_texts));
+    memset(remote_bars, 0, sizeof(remote_bars));
+    remote_seen = false;
 }
 
 static void unlink_script(void)
@@ -206,6 +219,26 @@ static void handle_sysex(const uint8_t *m, size_t len)
     size_t n = len - SYX_HEAD - 1;      /* without F7 */
     uint8_t cmd = m[4];
 
+    if (cmd == CMD_REMOTE_PADS || cmd == CMD_REMOTE_TEXT || cmd == CMD_REMOTE_BAR) {   /* a plugin: keeps no link alive */
+        if (cmd == CMD_REMOTE_PADS && n >= 1) {
+            for (size_t i = 0; d[0] + i < PADS && 1 + i * 3 + 2 < n; i++) {
+                memcpy(remote_rgb[d[0] + i], d + 1 + i * 3, 3);
+            }
+        } else if (cmd == CMD_REMOTE_TEXT && n >= 1 && d[0] < TXT_COUNT) {
+            if (d[0] == TXT_TOAST) {
+                set_text(TXT_TOAST, d + 1, n - 1);
+            } else {
+                size_t len = n - 1 > TEXT_MAX ? TEXT_MAX : n - 1;
+                memcpy(remote_texts[d[0]], d + 1, len);
+                remote_texts[d[0]][len] = '\0';
+            }
+        } else if (cmd == CMD_REMOTE_BAR && n >= 2 && d[0] < ENC_COUNT) {
+            remote_bars[d[0]] = d[1];
+        }
+        remote_at = system_millis();
+        remote_seen = true;
+        return;
+    }
     if (cmd == CMD_EXT_COLOURS) {       /* not the script: keeps no link alive */
         if (n >= 1 + 4 * 16 * 3 && d[0] == EXT_COLOURS_BANKS) {
             memcpy(ext_rgb, d + 1, sizeof(ext_rgb));
@@ -296,8 +329,14 @@ static void handle_sysex(const uint8_t *m, size_t len)
         break;
     case CMD_PAD_ROUTE:
         if (n >= 2) {
-            route_direct = d[0] != 0;
+            bool was = route_remote;
+            route_direct = d[0] == 1;
+            route_remote = d[0] == 2;
             direct_velocity = d[1] ? d[1] : 1;
+            if (route_remote != was) {
+                send3(0xB0 | CH_REMOTE, CC_REMOTE, route_remote ? 1 : 0);
+                remote_ping_at = system_millis();
+            }
         }
         break;
     default:
@@ -342,6 +381,10 @@ static void link_tick(uint32_t now)
     }
     if (linked && now - last_heard > LINK_TIMEOUT_MS) {
         unlink_script();
+    }
+    if (linked && route_remote && now - remote_ping_at >= REMOTE_PING_MS) {
+        remote_ping_at = now;
+        send3(0xB0 | CH_REMOTE, CC_REMOTE, 1);
     }
     if (now - last_hello >= (linked && !need_all ? HELLO_LINKED_MS : HELLO_WAIT_MS)) {
         last_hello = now;
@@ -399,7 +442,7 @@ static void read_controls(uint32_t now)
                     pad_sent[note] = 0;
                 }
             } else if (linked) {
-                uint8_t channel = route_direct ? CH_DIRECT : CH_SCRIPT;
+                uint8_t channel = route_remote ? CH_REMOTE : route_direct ? CH_DIRECT : CH_SCRIPT;
                 uint8_t velocity = !route_direct || button_pressed(BTN_SHIFT) ? 127 : direct_velocity;
                 send_note(channel, note, velocity);
                 pad_sent[note] = (uint8_t)(channel + 1);
@@ -496,7 +539,7 @@ static void read_encoders(uint32_t now)
         if (enc_pending[i] != 0 && out_head - out_tail < OUT_SIZE / 2) {
             int v = enc_pending[i] > 63 ? 63 : enc_pending[i] < -63 ? -63 : enc_pending[i];
             enc_pending[i] -= v;
-            send3(0xB0 | CH_SCRIPT, (uint8_t)(CC_ENCODER + i), (uint8_t)(v & 0x7F));
+            send3((uint8_t)(0xB0 | (route_remote ? CH_REMOTE : CH_SCRIPT)), (uint8_t)(CC_ENCODER + i), (uint8_t)(v & 0x7F));
         }
     }
 }
@@ -530,6 +573,11 @@ static unsigned mode_brightness(uint8_t mode, uint8_t phase)
     default:
         return 255;
     }
+}
+
+static bool remote_fresh(uint32_t now)
+{
+    return route_remote && remote_seen && now - remote_at < REMOTE_TIMEOUT_MS;
 }
 
 /* The sampler's colour for this pad, if the script asked for it and the colours are recent. */
@@ -573,7 +621,9 @@ static void render_pads(uint32_t now, uint8_t phase)
     for (int i = 0; i < PADS; i++) {
         int x = i % PADS_COLUMNS, y = i / PADS_COLUMNS;
         pad_colour_t c = pads[i];
-        if (linked) {
+        if (linked && remote_fresh(now)) {
+            c = (pad_colour_t){MODE_SOLID, remote_rgb[i][0], remote_rgb[i][1], remote_rgb[i][2]};
+        } else if (linked) {
             overlay_colour(i, now, &c);
         }
         unsigned bright = mode_brightness(c.mode, phase);
@@ -705,8 +755,11 @@ static void draw_waiting(uint32_t now)
 static void draw_linked(uint32_t now)
 {
     char s[12];
+    bool remote = remote_fresh(now);
+    char (*t)[TEXT_MAX + 1] = remote ? remote_texts : texts;
+    const uint8_t *bar = remote ? remote_bars : bars;
     gfx_rect(0, 0, DISPLAY_WIDTH, 9, true);
-    gfx_text(2, 1, texts[TXT_HEADER], 17, false);
+    gfx_text(2, 1, t[TXT_HEADER], 17, false);
     snprintf(s, sizeof(s), "%d.%d", bpm10 / 10, bpm10 % 10);
     gfx_text_right(126, 1, s, 5, false);
     if (recording == 2 || (recording == 1 && now / 250 % 2)) {
@@ -726,22 +779,22 @@ static void draw_linked(uint32_t now)
         if (low && now / 1000 % 4 == 0) {
             draw_battery(11);
         } else {
-            gfx_text(0, 11, texts[TXT_INFO], 21, true);
+            gfx_text(0, 11, t[TXT_INFO], 21, true);
         }
-        gfx_text_right(128, 11, texts[TXT_TAG], 3, true);
+        gfx_text_right(128, 11, t[TXT_TAG], 3, true);
     }
 
     for (int i = 0; i < ENC_COUNT; i++) {
-        const char *name = texts[TXT_ENC_NAME + i];
+        const char *name = t[TXT_ENC_NAME + i];
         int x = i % 2 * 66, y = 21 + i / 2 * 22;
         if (!name[0]) {
             gfx_text(x, y, "-", 1, true);
             continue;
         }
         gfx_text(x, y, name, 12, true);
-        gfx_text(x, y + 8, texts[TXT_ENC_VALUE + i], 12, true);
+        gfx_text(x, y + 8, t[TXT_ENC_VALUE + i], 12, true);
         gfx_rect(x, y + 18, 61, 1, true);
-        gfx_rect(x, y + 17, 1 + bars[i] * 60 / 127, 3, true);
+        gfx_rect(x, y + 17, 1 + bar[i] * 60 / 127, 3, true);
     }
 }
 

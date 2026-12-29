@@ -30,7 +30,7 @@ local settings = {
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.11";
+local scriptRevision = "1.12";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -42,8 +42,8 @@ local sysexHead = string.char(0x7D, 0x4F, 0x58);
 local cmdAlive, cmdConfig, cmdPads, cmdButtons = 0x01, 0x02, 0x03, 0x04;
 local cmdText, cmdBar, cmdTransport, cmdPadRoute, cmdBye = 0x05, 0x06, 0x07, 0x08, 0x09;
 local cmdOverlay = 0x0A;
-local ovlFull, ovlOff = 0x10, 0x30;
-local ovlBank = { [2] = 0x40, [4] = 0x50, [6] = 0x60 };   -- banques C, E, G (firmware 1.3)
+-- valeurs de CMD_OVERLAY : banque A, eteint, banques C, E, G (firmware 1.3) ; canal et CC de la page 3
+local ovl = { full = 0x10, off = 0x30, [2] = 0x40, [4] = 0x50, [6] = 0x60, ch = 12, cc = 120 };
 local solid, pulse, blink, fast = 0, 1, 2, 3;
 local txtHeader, txtInfo, txtTag, txtToast, txtName, txtValue = 0, 1, 2, 3, 4, 8;
 local padsPerMessage = 48;         -- 48 x 5 octets : sous la limite de 256 du firmware
@@ -429,7 +429,7 @@ local function sendOverlay()
         if on then
             local vp = virtualPad(note % columns, note // columns);
             local bank, pad = vp // 16, vp % 16;
-            v = bank == 0 and (ovlFull | pad) or ovlBank[bank] and (ovlBank[bank] | pad) or ovlOff;
+            v = bank == 0 and (ovl.full | pad) or ovl[bank] and (ovl[bank] | pad) or ovl.off;
         end
         values[#values + 1] = string.char(v);
     end
@@ -1350,6 +1350,13 @@ end
 
 local function paintHeader()
     sendOverlay();                 -- la piste, la page ou le mode ont pu changer
+    if page == "gen" then
+        -- Remplace par les textes de MPCbeatGen tant qu'il repond
+        setText(txtHeader, "GENERATIF", 16);
+        setText(txtInfo, "MPCbeatGen: OXI Control", 21);
+        setText(txtTag, "GEN", 3);
+        return;
+    end
     if page == "pads" then
         setText(txtHeader, mpc.engineMode.CurrentMode.value == modePadMute and "PADS: MUTES" or "PADS A-H", 16);
     elseif page == "steps" then
@@ -1628,6 +1635,14 @@ end
 
 local function bindGrid()
     unbind("grid");
+    if page == "gen" then
+        -- Page 3 : le firmware montre ce que MPCbeatGen dessine ; sans lui, tout reste eteint
+        for column = 0, columns - 1 do
+            for row = 0, 7 do setPad(column, row, off); end
+        end
+        windowChanged();
+        return;
+    end
     if page == "pads" then
         for column = 0, columns - 1 do
             for row = 0, 7 do
@@ -1957,6 +1972,7 @@ end
 
 -- Pas a pas : les fonctions Bank... ne bougent pas toujours quand la place manque
 local function moveWindow(direction)
+    if page == "gen" then return; end   -- les fleches sont pour MPCbeatGen
     if page == "pads" then
         if direction == "LEFT" then mpc.tracks.currentTrack.Previous(); end
         if direction == "RIGHT" then mpc.tracks.currentTrack.Next(); end
@@ -1984,7 +2000,7 @@ local function moveWindow(direction)
 end
 
 local function sendRoute()
-    local spec = string.char(page == "pads" and 1 or 0, clamp(settings.padVelocity, 1, 127));
+    local spec = string.char(page == "pads" and 1 or page == "gen" and 2 or 0, clamp(settings.padVelocity, 1, 127));
     if spec ~= routeCache then
         routeCache = spec;
         send(cmdPadRoute, spec);
@@ -2057,6 +2073,7 @@ local pressed = {
     end,
     [B.STOP] = stopPressed,
     [B.UNDO] = function()
+        if page == "gen" then return; end   -- l'Undo de MPCbeatGen
         if held[B.SHIFT] then mpc.commandManager.Redo(); toast("Redo");
         else mpc.commandManager.Undo(); toast("Undo"); end
     end,
@@ -2082,7 +2099,7 @@ local pressed = {
             setPage("steps");
         end
     end,
-    [B.SEQ3] = function() toast("Generatif: etape 3"); end,
+    [B.SEQ3] = function() setPage(page == "gen" and "clips" or "gen"); end,
     [B.SEQ4] = function() toast("Effets: plus tard"); end,
     [B.KEYBOARD] = function() setPage(page == "pads" and "clips" or "pads"); end,
     [B.ARRANGER] = toggleLaunchView,
@@ -2274,6 +2291,11 @@ function oxiOneMpc.OnLoad()
     for button = 0, buttonCount - 1 do
         oxiOneMpc.mappings.script.AddNoteToScript(chButtons, button);
     end
+    -- Page 3 (canal ovl.ch) : pris par le script, qui les ignore, pour qu'ils n'aillent pas jouer sur la piste ;
+    -- MPCbeatGen ecoute lui-meme le port de l'OXI
+    for note = 0, 127 do oxiOneMpc.mappings.script.AddNoteToScript(ovl.ch, note); end
+    for cc = ccEncoder, ccEncoder + encoderCount - 1 do oxiOneMpc.mappings.script.AddCCToScript(ovl.ch, cc); end
+    oxiOneMpc.mappings.script.AddCCToScript(ovl.ch, ovl.cc);
     oxiOneMpc.mappings.script.AddCCToScript(chScript, ccHello);
     timerRunning = true;
     oxiOneMpc.timer.Start(settleMs);     -- la suite dans setUp
@@ -2292,6 +2314,9 @@ function oxiOneMpc.OnUnload()
     for button = 0, buttonCount - 1 do
         oxiOneMpc.mappings.script.RemoveNoteToScript(chButtons, button);
     end
+    for note = 0, 127 do oxiOneMpc.mappings.script.RemoveNoteToScript(ovl.ch, note); end
+    for cc = ccEncoder, ccEncoder + encoderCount - 1 do oxiOneMpc.mappings.script.RemoveCCToScript(ovl.ch, cc); end
+    oxiOneMpc.mappings.script.RemoveCCToScript(ovl.ch, ovl.cc);
     oxiOneMpc.mappings.script.RemoveCCToScript(chScript, ccHello);
     if ready then
         if settings.showWindow then aperture.Hide(); end

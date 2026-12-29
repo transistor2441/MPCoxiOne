@@ -201,7 +201,9 @@ tests/run.sh $PWD/OXI-ONE-MK1-SDK      # gcc, pkg-config et liblua5.4-dev
 
 - [x] Étape 1 : clips, arrangement, scènes, mutes, transport, Q-Links, mixer, pads
 - [ ] Étape 2 : step sequencer et effets aux pads
-- [ ] Étape 3 : moteur génératif qui tourne pendant le contrôle de la MPC
+- [ ] Étape 3 : moteur génératif qui tourne pendant le contrôle de la MPC. Première pièce (firmware 1.4, script 1.12) :
+  le bouton **3** ouvre la page de [MPCbeatGen](https://github.com/transistor2441/MPCbeatGen) 0.3 (option OXI Control),
+  qui la dessine et l'écoute lui-même par le port de l'OXI (pads et encodeurs sur le canal 13, CC 120 = page montrée).
 
 ## Crédits
 

@@ -10,7 +10,12 @@ local LED = { SHIFT = 8, STOP = 9, SEQ1 = 10, REC = 11, PLAY = 12, KEYBOARD = 4,
 
 local attached = false;
 local queue = {};
-function from_oxi(...) if attached then queue[#queue + 1] = { ... }; end end
+local oxiOut = {};
+function from_oxi(...) oxiOut[#oxiOut + 1] = { ... }; if attached then queue[#queue + 1] = { ... }; end end
+local function sentSince(n, status, a, b)   -- was this message sent after oxiOut[n]?
+    for i = n + 1, #oxiOut do local m = oxiOut[i]; if m[1] == status and m[2] == a and (b == nil or m[3] == b) then return true; end end
+    return false;
+end
 local function run(ms)
     for _ = 1, ms do
         hw.tick();
@@ -257,6 +262,30 @@ model.tracks[model.cur + 1].Name = "MPCTAKT 2"; M.sync(); run(100); takt(tc); ru
 click(B.SEQ1); run(100); takt(tc); run(60); check("clips page untouched", not dark(0, 0)); click(B.KEYBOARD); run(100);
 check("pads page again", same(led(0, 7), a01));
 model.tracks[model.cur + 1].Name = trackName; M.sync(); click(B.SEQ1); run(5500);
+
+-- Page 3: MPCbeatGen (firmware 1.4, script 1.12). The plugin listens to the port itself: simulated here by hand.
+local function remote(cmd, bytes) hw.midi("\xF0\x7D\x4F\x58" .. string.char(cmd) .. bytes .. "\xF7"); end
+local function remotePads(first, cols) local t = { string.char(first) }; for i = 1, 64 do local c = cols[i] or { 0, 0, 0 }; t[#t + 1] = string.char(c[1], c[2], c[3]); end; remote(0x0C, table.concat(t)); end
+local n0, unmapped0 = #oxiOut, #M.unmapped;
+click(B.SEQ3); run(100);
+check("page 3: the firmware says it is shown", sentSince(n0, 0xBC, 120, 1));
+eq("page 3 without MPCbeatGen", header(), "GENERATIF"); check("page 3 without MPCbeatGen: dark pads", dark(0, 0) and dark(15, 7));
+local n1 = #oxiOut; pad(3, 0); check("page 3: a pad goes to CH_REMOTE", sentSince(n1, 0x9C, 3, 127));
+local n2 = #oxiOut; hw.turn(1, 2); run(30); check("page 3: an encoder goes to CH_REMOTE", sentSince(n2, 0xBC, 17));
+eq("page 3: nothing reaches the tracks", #M.unmapped, unmapped0);
+local undos = count("Undo"); click(B.UNDO); eq("page 3: UNDO is MPCbeatGen's", count("Undo"), undos);
+local n3 = #oxiOut; run(1100); check("page 3: said again every second", sentSince(n3, 0xBC, 120, 1));
+remotePads(0, { { 120, 0, 0 } }); remote(0x0D, "\0BEATGEN STYLE"); remote(0x0D, "\4Density"); remote(0x0E, "\0\64"); run(60);
+local r = led(0, 0); check("page 3: MPCbeatGen's pads", r[1] > 0 and r[2] == 0 and r[3] == 0, table.concat(r, ","));
+eq("page 3: MPCbeatGen's header", header(), "BEATGEN STYLE"); shot("page 3 mpcbeatgen");
+remotePads(64, { [64] = { 0, 0, 100 } }); run(60); local b = led(15, 7); check("page 3: the second half", b[3] > 0 and b[1] == 0, table.concat(b, ","));
+remote(0x0D, "\3Generated 12 lines"); run(60); eq("page 3: a toast from MPCbeatGen", toastText(), "Generated 12 lines");
+run(3500); check("page 3: back to dark when MPCbeatGen stops", dark(0, 0)); eq("page 3: and to the script's texts", header(), "GENERATIF");
+remotePads(0, { { 120, 0, 0 } }); run(60);
+local n4 = #oxiOut; click(B.SEQ3); run(100);
+check("page 3 left: said", sentSince(n4, 0xBC, 120, 0));
+local n5 = #oxiOut; pad(3, 3); check("clips page: pads to the script again", sentSince(n5, 0x9F, 51, 127));
+remotePads(0, { { 0, 120, 0 } }); run(60); local c = led(0, 0); check("MPCbeatGen's pads only on page 3", not (c[2] > 0 and c[1] == 0 and c[3] == 0));
 
 -- Transport and the rest
 click(B.STOP); check("stop", not model.playing); click(B.STOP); eq("stop twice: beginning", last(), "JumpToBeginning");

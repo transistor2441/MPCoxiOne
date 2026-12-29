@@ -13,11 +13,13 @@
 #define CH_SCRIPT           15  /* pads for the script: note = y * 16 + x; also the CCs below */
 #define CH_DIRECT           14  /* pads mapped straight to the MPC's pads, same note numbers */
 #define CH_BUTTONS          13  /* function buttons: note = button_t, velocity 127 press, 64 auto-repeat */
-/* Channels 0-12 stay free for notes the OXI ONE will generate itself. */
+#define CH_REMOTE           12  /* page 3: pads (note = y * 16 + x) and encoders for a plugin (below) */
+/* Channels 0-11 stay free for notes the OXI ONE will generate itself. */
 
 #define CC_ENCODER          16  /* 16-19, relative: 1-63 clockwise, 127-65 anti-clockwise */
 #define CC_HELLO            119 /* heartbeat: PROTO_VERSION, plus HELLO_FRESH if everything must be sent again */
 #define HELLO_FRESH         64
+#define CC_REMOTE           120 /* on CH_REMOTE: 1 about every second while page 3 is shown, 0 when it is left */
 
 /* MPC -> OXI: F0 7D 4F 58 <command> <data> F7, at most 256 bytes. */
 #define SYX_ID0             0x7D    /* the ID for non-commercial use */
@@ -32,7 +34,7 @@
 #define CMD_TEXT            0x05    /* <field> <ASCII...> */
 #define CMD_BAR             0x06    /* <encoder> <0-127>, 0-127 = bar; an empty name hides it */
 #define CMD_TRANSPORT       0x07    /* <playing> <record: 0 off, 1 primed, 2 on> <BPM x 10, 14 bits, high first> */
-#define CMD_PAD_ROUTE       0x08    /* <0 script, 1 direct> <velocity for direct> */
+#define CMD_PAD_ROUTE       0x08    /* <0 script, 1 direct, 2 remote> <velocity for direct> */
 #define CMD_BYE             0x09    /* the script is being unloaded */
 #define CMD_OVERLAY         0x0A    /* <first note> n x <value>: which pads show the sampler's colours (below) */
 
@@ -47,6 +49,16 @@
 #define CMD_EXT_COLOURS     0x0B
 #define EXT_COLOURS_FORMAT  1
 #define EXT_COLOURS_BANKS   2       /* the format with 4 banks */
+
+/*
+ * Page 3 (route 2, "remote"): the pads and the encoders go to CH_REMOTE, the buttons stay on CH_BUTTONS, and the
+ * pads, texts and bars come from a plugin that listens to this port itself (MPCbeatGen 0.3, its option "OXI Control"),
+ * not from the script. Like CMD_EXT_COLOURS they keep no link alive. Without them for REMOTE_TIMEOUT_MS, the page shows
+ * the script's own pads and texts (which say the plugin is missing).
+ */
+#define CMD_REMOTE_PADS     0x0C    /* <first note> n x <r> <g> <b> */
+#define CMD_REMOTE_TEXT     0x0D    /* <field> <ASCII...>, as CMD_TEXT (a toast is shown at once) */
+#define CMD_REMOTE_BAR      0x0E    /* <encoder> <0-127> */
 
 /* CMD_OVERLAY values: the script's own colour, or one of the sampler's 16 pads (low 4 bits). */
 #define OVL_NONE            0x00
