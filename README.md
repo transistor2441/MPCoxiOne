@@ -214,3 +214,9 @@ lequel le firmware est bâti. La police de l'écran est la police X11 5x7, du do
 
 La page Steps s'appuie sur ce qu'ont mesuré et partagé [drj-io/MPC-Control](https://github.com/drj-io/MPC-Control)
 et [sd88me/MPC-ForceLink](https://github.com/sd88me/MPC-ForceLink), une Akai Force qui pilote une MPC Live III.
+
+## Licence
+
+Le code de MPCoxiOne est sous licence MIT, voir [LICENSE](LICENSE). Le firmware compilé (`install/oxi_one_mpc.bin` et
+`.syx`) contient aussi le SDK d'OXI Instruments, TinyUSB, les pilotes de STMicroelectronics, CMSIS et newlib, qui
+gardent leurs licences : `install/LICENCE-SDK-OXI.txt` et `install/LICENCES-TIERCES.txt`.
