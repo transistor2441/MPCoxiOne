@@ -2,12 +2,14 @@
 
 [English](README.md) · **Français**
 
+![Tuile de MPCoxiOne](docs/tile.png)
+
 Transforme l'**OXI ONE MK1** en surface de contrôle pour une **MPC autonome** (MPC OS 3.11) : clips, scènes,
 mutes, transport, Q-Links, mixer et les 128 pads, avec les couleurs et les noms de la MPC sur l'OXI.
 
 ![Pages affichées par l'OXI ONE, rendues par la simulation](docs/apercu.png)
 
-> **Testé** sur une MPC Live III (MPC OS 3.11.0) : clips, arrangement, scènes, mutes, pads, enregistrement et
+> **En développement.** Testé uniquement sur une **MPC Live III** (MPC OS 3.11.0) : clips, arrangement, scènes, mutes, pads, enregistrement et
 > grille de steps. Les autres MPC n'ont pas été essayées : tes retours sont les bienvenus dans les
 > [issues](https://github.com/transistor2441/MPCoxiOne/issues). Projet personnel, sans lien avec OXI Instruments ni Akai Professional.
 
@@ -76,93 +78,13 @@ toujours, même si un firmware est défectueux.
 
 ## Commandes
 
-### Page Clips (bouton 1)
+- **Bouton 1, Clips :** lancer clips et scènes, mute, solo, armer, copier, enregistrer.
+- **Keyboard, Pads :** les 128 pads de la piste.
+- **Bouton 2, Steps :** la grille du clip sélectionné.
+- **Bouton 3 :** la page de [MPCbeatGen](https://github.com/transistor2441/MPCbeatGen).
+- **Encodeurs :** les Q-Links, ou volume, pan et envois de la piste après **Mod**.
 
-Au démarrage, la vue **Lancement** montre l'arrangement en haut, les scènes à droite et 15 pistes × 5 clips.
-**Arranger** passe à la vue **Clips** (16 pistes × 6 clips) et revient ; depuis la page Pads, il ramène à la
-vue Lancement.
-
-| Geste | Effet |
-|---|---|
-| Pad blanc, ligne 1 (vue Lancement) | rendre la piste à l'arrangement ; dernier pad : toutes les pistes |
-| Pad, colonne 16 (vue Lancement) | lancer la scène ; ligne 7 : tout démuter ; ligne 8 : tout arrêter (avec Shift : désarmer les autres pistes) |
-| Pad, autres lignes au-dessus des mutes | lancer le clip |
-| Pad, ligne 7 | mute de la piste (sombre = mutée) |
-| Pad, ligne 8 | arrêter les clips de la piste |
-| Shift + clip | sélectionner ; sur un emplacement vide, créer un clip |
-| Shift + ligne 7 / ligne 8 | sélectionner / armer la piste |
-| Mute tenu + ligne 7 | préparer plusieurs mutes, appliqués ensemble en relâchant |
-| Mute tenu + ligne 8 | solo |
-| Rec tenu + clip | overdub dans ce clip (avec Shift : enregistrer). N'arme que cette piste ; plusieurs clips dans le même appui s'ajoutent |
-| Copy + clip, puis Paste + clip | copier, coller. Copy seul : oublier la copie |
-| Shift + Copy + clip | dupliquer dans le prochain emplacement libre dessous |
-| Shift + Paste + clip | effacer (Undo pour revenir) |
-| Flèches 16 32 48 64 | déplacer la fenêtre ; avec Shift, d'une page. La vue Matrix de la MPC suit, et inversement |
-| Shift + scène | capturer les clips en cours dans une nouvelle scène |
-
-### Page Pads (Keyboard)
-
-Les 128 pads de la piste : banques A à D en bas, E à H en haut. Shift = vélocité 127. Mute ouvre l'écran
-Pad Mute de la MPC. Les flèches 16 et 64 changent de piste.
-
-**Couleurs de MPCtakt** (firmware 1.3, script 1.11, MPCtakt 0.52). Le sampler
-[MPCtakt](https://github.com/transistor2441/MPCtakt) envoie lui-même ses couleurs à l'OXI quand son option
-**OXI Colors** (page MIDI) est allumée. Sur une piste dont le nom contient « MPCtakt », la page Pads les
-montre. Banque A : les sons, plus sombres quand ils sont coupés. Banques C, E et G : les actions de la page
-ouverte dans MPCtakt (GEN : Keep, nouveau son, son proche ; MUTE : mute en rouge, solo en jaune, mute tenu ;
-KITS : les emplacements 1 à 48, l'actuel en blanc, les vides éteints ; SIMILAR : le pad, suivant, précédent ;
-ailleurs : choisir, copier, coller). Banques B, D, F et H éteintes. Ailleurs, dans l'écran Pad Mute, ou 5 secondes après le dernier
-envoi de MPCtakt (option coupée, plugin retiré), la page reprend les couleurs de la MPC. Allume l'option
-dans une seule instance de MPCtakt. Réglages `taktColours` et `taktName` en haut du script.
-
-### Page Steps (bouton 2)
-
-La grille du clip sélectionné : 8 pads de la MPC (le plus grave en bas) × 16 steps, une mesure à la fois. Les
-notes déjà présentes s'affichent dans la couleur du pad. La ligne bleutée est le pad choisi sur la MPC.
-
-| Geste | Effet |
-|---|---|
-| Pad | ajouter ou enlever la note |
-| Shift + pad | écouter et choisir ce pad de la MPC |
-| Flèches 16 / 64 (gauche, droite) | mesure précédente, suivante. À gauche sur la mesure 1 : recaler |
-| Flèches 48 / 32 (bas, haut) | 8 pads plus bas, plus haut ; avec Shift, 16 |
-| Shift + gauche | la grille suit la mesure jouée (au démarrage) |
-| Shift + droite, ou gauche / droite pendant la lecture | rester sur une mesure |
-| Bouton 2 | relire la grille |
-| Shift + bouton 2 | afficher l'état du script, utile pour signaler un problème |
-
-Sur un emplacement vide, la première note crée le clip.
-
-Un script ne peut pas lire directement les notes d'un clip. Il choisit donc chaque pad par une frappe presque
-muette, puis lit les lumières des 16 boutons de steps de la MPC. Ce qui est lu reste en mémoire : changer de
-mesure ne frappe plus aucun pad. À la première lecture, « Lecture muette: oui » indique que la MPC accepte une
-frappe sans aucun son ; le script relit alors tout seul ce qui change sur la MPC. Avec « non », il ne lit rien de
-lui-même pendant la lecture, et une page nouvelle peut couper brièvement un son.
-
-- Sur les écrans Mute, Matrix, Step Sequencer et Next Sequence de la MPC, une frappe de pad ferait autre chose :
-  l'OXI n'y lit rien, et passe sur Main quand tu écris sur un autre pad. Les autres écrans conviennent.
-- L'OXI met les 16 boutons de steps de la MPC en mode **Lock** (Shift + Next sur la MPC), indispensable pour la
-  lecture. Pour revenir ensuite au mode Follow sur la MPC : Shift + Prev.
-- Pendant un enregistrement, la grille n'est pas relue et seul le pad choisi est modifiable.
-- Coupe **Full Level** sur la MPC, sinon les frappes de lecture pourraient s'entendre.
-- Les steps sont des doubles croches en 4/4.
-- La MPC ne donne pas la longueur du clip. L'OXI l'apprend quand le clip joue, au plus tard après un tour complet
-  (« 1/4 » remplace « 1/? » à l'écran). À l'arrêt, une mesure identique à la précédente sur les 8 pads est prise
-  pour la fin ; appuie encore sur la flèche dans les 3 secondes pour continuer.
-- Si tu allonges un clip sur la MPC, la nouvelle longueur est apprise en jouant. À l'arrêt, appuie deux fois sur la
-  flèche droite.
-- `readLevel` et `quietLevel`, en haut de `oxiOneMpc.lua`, règlent la force des frappes de lecture.
-
-### Encodeurs
-
-Tourner règle les Q-Links. Appuyer sur l'encodeur 1 à 4 choisit le groupe de Q-Links. Mod passe au
-mixer de la piste (volume, pan, send 1, send 2). Shift = réglage fin.
-
-### Partout
-
-Play, Stop (deux fois : retour au début), Rec = overdub, Shift + Rec = enregistrer, Shift + Play = tap
-tempo, Shift + Stop = arrêter tous les clips, Undo, Shift + Undo = redo, Save, Load = navigateur,
-Back = écran Matrix ou Main, Shift + Back = réglages de l'OXI.
+**Chaque bouton, geste et réglage est dans le [manuel d'utilisation](docs/MANUAL.fr.md).**
 
 ## Si ça ne marche pas
 
