@@ -1,41 +1,49 @@
 # MPCoxiOne
 
-Transforme l'**OXI ONE MK1** en surface de contrôle pour une **MPC autonome** (MPC OS 3.11) : clips, scènes,
-mutes, transport, Q-Links, mixer et les 128 pads, avec les couleurs et les noms de la MPC sur l'OXI.
+**English** · [Français](README.fr.md)
 
-![Pages affichées par l'OXI ONE, rendues par la simulation](docs/apercu.png)
+Turns the **OXI ONE MK1** into a control surface for a **standalone MPC** (MPC OS 3.11): clips, scenes, mutes,
+transport, Q-Links, mixer and the 128 pads, with the MPC's colours and names on the OXI.
 
-> **Testé** sur une MPC Live III (MPC OS 3.11.0) : clips, arrangement, scènes, mutes, pads, enregistrement et
-> grille de steps. Les autres MPC n'ont pas été essayées. Projet personnel, sans lien avec OXI Instruments ni Akai Professional.
+![Pages shown by the OXI ONE, drawn by the simulation](docs/apercu.png)
 
-Le projet a deux moitiés, à installer ensemble :
+> **Tested on an MPC Live III** (MPC OS 3.11.0) only: clips, arrangement, scenes, mutes, pads, recording and step grid.
+> Other MPCs have not been tried: reports are welcome in the
+> [issues](https://github.com/transistor2441/MPCoxiOne/issues). A personal project, not affiliated with OXI Instruments
+> or Akai Professional.
 
-- un **firmware** pour l'OXI, bâti sur le [SDK d'OXI Instruments](https://github.com/transistor2441/OXI-ONE-MK1-SDK) ;
-  il remplace le firmware d'origine (et donc ses modes génératifs) tant qu'il est installé ;
-- un **script de contrôleur** Lua pour la MPC, qui décide du rôle de chaque pad et bouton.
+> **This replaces the OXI's own firmware**, and therefore its generative modes, for as long as it is installed. You can
+> [go back to the official firmware](#going-back-to-the-official-firmware) at any time.
 
-| Dossier | Contenu |
+The project has two halves, to be installed together:
+
+- a **firmware** for the OXI, built on the [OXI Instruments SDK](https://github.com/transistor2441/OXI-ONE-MK1-SDK);
+- a Lua **controller script** for the MPC, which decides what each pad and button does.
+
+| Folder | Contents |
 |---|---|
-| `install` | le firmware prêt à envoyer et l'outil d'envoi d'OXI |
-| `mpc` | le dossier à copier sur la MPC |
-| `firmware` | le code du firmware ; le protocole est décrit dans `proto.h` |
-| `tests` | le firmware et le script reliés à une fausse MPC |
+| `install` | the firmware ready to send, and OXI's upload tool |
+| `mpc` | the folder to copy to the MPC |
+| `firmware` | the firmware's code; the protocol is described in `proto.h` |
+| `tests` | the firmware and the script connected to a fake MPC |
 
-## Installer
+The texts on the OXI's screen are in French.
 
-Télécharge le projet : **Code > Download ZIP**, ou `git clone`.
+## Install
 
-### Avant de commencer
+Download the project: **Code > Download ZIP**, or `git clone`.
 
-Sauvegarde tes projets OXI avec l'app OXI et garde le fichier du firmware officiel sous la main. Ce
-firmware n'écrit jamais dans la mémoire des projets, mais une copie reste plus sûre.
+### Before you start
 
-### 1. Le firmware, sur l'OXI
+Back up your OXI projects with the OXI app and keep the official firmware file at hand. This firmware never writes to
+the project memory, but a copy is safer.
 
-Éteins l'OXI, tiens **Mute**, allume-le et branche-le à l'ordinateur. **Aucun disque n'apparaît** : l'OXI
-devient un port MIDI nommé « OXI ONE FW Update ». Ferme l'app OXI et ton logiciel de musique.
+### 1. The firmware, on the OXI
 
-Depuis le dossier du projet, sur macOS ou Linux :
+Turn the OXI off, hold **Mute**, turn it on and connect it to the computer. **No drive appears**: the OXI becomes a MIDI
+port named "OXI ONE FW Update". Close the OXI app and your music software.
+
+From the project's folder, on macOS or Linux:
 
 ```sh
 cd install
@@ -45,178 +53,174 @@ python3 -m venv ~/oxi-venv
 ~/oxi-venv/bin/python oxi_one_upload.py upload oxi_one_mpc.syx
 ```
 
-La commande `ports` doit lister « OXI ONE FW Update » avant l'envoi. L'OXI redémarre ensuite tout seul et
-attend la MPC. Envoie le `.syx` avec cet outil seulement : un logiciel SysEx ordinaire n'attend pas les
-confirmations.
+The `ports` command must list "OXI ONE FW Update" before you upload. The OXI then restarts by itself and waits for the
+MPC. Send the `.syx` with this tool only: an ordinary SysEx program does not wait for the acknowledgements.
 
-- **Port absent :** éteins vraiment l'OXI (il a une batterie), tiens Mute avant et pendant l'allumage, et
-  essaie un autre câble : certains ne font que la charge.
-- **`pip install` échoue sur Mac :** avec Python 3.13 ou plus, il faut `xcode-select --install`.
+- **Port missing:** really turn the OXI off (it has a battery), hold Mute before and during power-on, and try another
+  cable: some only charge.
+- **`pip install` fails on a Mac:** with Python 3.13 or later, you need `xcode-select --install`.
 
-### 2. Le script, sur la MPC
+### 2. The script, on the MPC
 
-1. Accède au disque interne de la MPC depuis l'ordinateur : par le réseau avec **Network SMB File Share**
-   (Preferences > Enhancements), ou par USB en mode contrôleur.
-2. Copie le dossier `mpc/OXI ONE MPC` entier dans `MPC Documents/Devices/`. Crée `Devices` s'il n'existe pas.
-3. Éjecte le disque. Dans **Preferences > Enhancements**, active **Unverified Controller Scripts**. S'il
-   était déjà actif, redémarre la MPC.
+1. Open the MPC's internal drive from the computer: over the network with **Network SMB File Share** (Preferences >
+   Enhancements), or over USB in controller mode.
+2. Copy the whole `mpc/OXI ONE MPC` folder into `MPC Documents/Devices/`. Create `Devices` if it does not exist.
+3. Eject the drive. In **Preferences > Enhancements**, turn on **Unverified Controller Scripts**. If it was already on,
+   restart the MPC.
 
-### 3. Brancher
+### 3. Connect
 
-Relie l'USB-C de l'OXI à un port USB-A de la MPC. Après une ou deux secondes, la MPC affiche « OXI ONE »
-et les clips s'allument sur l'OXI.
+Connect the OXI's USB-C to a USB-A port of the MPC. After a second or two, the MPC shows "OXI ONE" and the clips light
+up on the OXI.
 
-### Revenir au firmware officiel
+### Going back to the official firmware
 
-Tiens **Mute** à l'allumage et installe le firmware officiel de la même façon. Mute à l'allumage marche
-toujours, même si un firmware est défectueux.
+Hold **Mute** at power-on and install the official firmware in the same way. Mute at power-on always works, even if a
+firmware is faulty.
 
-## Commandes
+## Controls
 
-### Page Clips (bouton 1)
+### Clips page (button 1)
 
-Au démarrage, la vue **Lancement** montre l'arrangement en haut, les scènes à droite et 15 pistes × 5 clips.
-**Arranger** passe à la vue **Clips** (16 pistes × 6 clips) et revient ; depuis la page Pads, il ramène à la
-vue Lancement.
+At start-up, the **Launch** view shows the arrangement at the top, the scenes on the right and 15 tracks × 5 clips.
+**Arranger** switches to the **Clips** view (16 tracks × 6 clips) and back; from the Pads page, it returns to the Launch
+view.
 
-| Geste | Effet |
+| Gesture | Effect |
 |---|---|
-| Pad blanc, ligne 1 (vue Lancement) | rendre la piste à l'arrangement ; dernier pad : toutes les pistes |
-| Pad, colonne 16 (vue Lancement) | lancer la scène ; ligne 7 : tout démuter ; ligne 8 : tout arrêter (avec Shift : désarmer les autres pistes) |
-| Pad, autres lignes au-dessus des mutes | lancer le clip |
-| Pad, ligne 7 | mute de la piste (sombre = mutée) |
-| Pad, ligne 8 | arrêter les clips de la piste |
-| Shift + clip | sélectionner ; sur un emplacement vide, créer un clip |
-| Shift + ligne 7 / ligne 8 | sélectionner / armer la piste |
-| Mute tenu + ligne 7 | préparer plusieurs mutes, appliqués ensemble en relâchant |
-| Mute tenu + ligne 8 | solo |
-| Rec tenu + clip | overdub dans ce clip (avec Shift : enregistrer). N'arme que cette piste ; plusieurs clips dans le même appui s'ajoutent |
-| Copy + clip, puis Paste + clip | copier, coller. Copy seul : oublier la copie |
-| Shift + Copy + clip | dupliquer dans le prochain emplacement libre dessous |
-| Shift + Paste + clip | effacer (Undo pour revenir) |
-| Flèches 16 32 48 64 | déplacer la fenêtre ; avec Shift, d'une page. La vue Matrix de la MPC suit, et inversement |
-| Shift + scène | capturer les clips en cours dans une nouvelle scène |
+| White pad, row 1 (Launch view) | give the track back to the arrangement; last pad: all tracks |
+| Pad, column 16 (Launch view) | launch the scene; row 7: unmute all; row 8: stop all (with Shift: disarm the other tracks) |
+| Pad, other rows above the mutes | launch the clip |
+| Pad, row 7 | mute the track (dark = muted) |
+| Pad, row 8 | stop the track's clips |
+| Shift + clip | select; on an empty slot, create a clip |
+| Shift + row 7 / row 8 | select / arm the track |
+| Hold Mute + row 7 | prepare several mutes, applied together on release |
+| Hold Mute + row 8 | solo |
+| Hold Rec + clip | overdub into this clip (with Shift: record). Arms only this track; several clips in the same hold add up |
+| Copy + clip, then Paste + clip | copy, paste. Copy alone: forget the copy |
+| Shift + Copy + clip | duplicate into the next free slot below |
+| Shift + Paste + clip | erase (Undo to get it back) |
+| Arrows 16 32 48 64 | move the window; with Shift, by a page. The MPC's Matrix view follows, and the other way round |
+| Shift + scene | capture the playing clips into a new scene |
 
-### Page Pads (Keyboard)
+### Pads page (Keyboard)
 
-Les 128 pads de la piste : banques A à D en bas, E à H en haut. Shift = vélocité 127. Mute ouvre l'écran
-Pad Mute de la MPC. Les flèches 16 et 64 changent de piste.
+The track's 128 pads: banks A to D at the bottom, E to H at the top. Shift = velocity 127. Mute opens the MPC's Pad Mute
+screen. Arrows 16 and 64 change track.
 
-**Couleurs de MPCtakt** (firmware 1.3, script 1.11, MPCtakt 0.52). Le sampler
-[MPCtakt](https://github.com/transistor2441/MPCtakt) envoie lui-même ses couleurs à l'OXI quand son option
-**OXI Colors** (page MIDI) est allumée. Sur une piste dont le nom contient « MPCtakt », la page Pads les
-montre. Banque A : les sons, plus sombres quand ils sont coupés. Banques C, E et G : les actions de la page
-ouverte dans MPCtakt (GEN : Keep, nouveau son, son proche ; MUTE : mute en rouge, solo en jaune, mute tenu ;
-KITS : les emplacements 1 à 48, l'actuel en blanc, les vides éteints ; SIMILAR : le pad, suivant, précédent ;
-ailleurs : choisir, copier, coller). Banques B, D, F et H éteintes. Ailleurs, dans l'écran Pad Mute, ou 5 secondes après le dernier
-envoi de MPCtakt (option coupée, plugin retiré), la page reprend les couleurs de la MPC. Allume l'option
-dans une seule instance de MPCtakt. Réglages `taktColours` et `taktName` en haut du script.
+**MPCtakt colours** (firmware 1.3, script 1.11, MPCtakt 0.52). The [MPCtakt](https://github.com/transistor2441/MPCtakt)
+sampler sends its own colours to the OXI when its **OXI Colors** option (MIDI page) is on. On a track whose name contains
+"MPCtakt", the Pads page shows them. Bank A: the sounds, darker when muted. Banks C, E and G: the actions of the page
+open in MPCtakt (GEN: Keep, new sound, similar sound; MUTE: mute in red, solo in yellow, held mute; KITS: slots 1 to 48,
+the current one in white, empty ones dark; SIMILAR: the pad, next, previous; elsewhere: select, copy, paste). Banks B, D,
+F and H are dark. Elsewhere, on the Pad Mute screen, or 5 seconds after MPCtakt last sent something (option off, plugin
+removed), the page goes back to the MPC's colours. Turn the option on in one MPCtakt instance only. The settings
+`taktColours` and `taktName` are at the top of the script.
 
-### Page Steps (bouton 2)
+### Steps page (button 2)
 
-La grille du clip sélectionné : 8 pads de la MPC (le plus grave en bas) × 16 steps, une mesure à la fois. Les
-notes déjà présentes s'affichent dans la couleur du pad. La ligne bleutée est le pad choisi sur la MPC.
+The grid of the selected clip: 8 of the MPC's pads (lowest at the bottom) × 16 steps, one bar at a time. Existing notes
+appear in the pad's colour. The bluish row is the pad selected on the MPC.
 
-| Geste | Effet |
+| Gesture | Effect |
 |---|---|
-| Pad | ajouter ou enlever la note |
-| Shift + pad | écouter et choisir ce pad de la MPC |
-| Flèches 16 / 64 (gauche, droite) | mesure précédente, suivante. À gauche sur la mesure 1 : recaler |
-| Flèches 48 / 32 (bas, haut) | 8 pads plus bas, plus haut ; avec Shift, 16 |
-| Shift + gauche | la grille suit la mesure jouée (au démarrage) |
-| Shift + droite, ou gauche / droite pendant la lecture | rester sur une mesure |
-| Bouton 2 | relire la grille |
-| Shift + bouton 2 | afficher l'état du script, utile pour signaler un problème |
+| Pad | add or remove the note |
+| Shift + pad | hear and select this pad on the MPC |
+| Arrows 16 / 64 (left, right) | previous, next bar. Left on bar 1: resynchronise |
+| Arrows 48 / 32 (down, up) | 8 pads lower, higher; with Shift, 16 |
+| Shift + left | the grid follows the playing bar (as at start-up) |
+| Shift + right, or left / right during playback | stay on one bar |
+| Button 2 | read the grid again |
+| Shift + button 2 | show the script's state, useful when you report a problem |
 
-Sur un emplacement vide, la première note crée le clip.
+On an empty slot, the first note creates the clip.
 
-Un script ne peut pas lire directement les notes d'un clip. Il choisit donc chaque pad par une frappe presque
-muette, puis lit les lumières des 16 boutons de steps de la MPC. Ce qui est lu reste en mémoire : changer de
-mesure ne frappe plus aucun pad. À la première lecture, « Lecture muette: oui » indique que la MPC accepte une
-frappe sans aucun son ; le script relit alors tout seul ce qui change sur la MPC. Avec « non », il ne lit rien de
-lui-même pendant la lecture, et une page nouvelle peut couper brièvement un son.
+A script cannot read a clip's notes directly. It therefore selects each pad with an almost silent hit, then reads the
+lights of the MPC's 16 step buttons. What has been read stays in memory: changing bars no longer hits any pad. At the
+first reading, "Lecture muette: oui" (silent reading: yes) means that the MPC accepts a hit with no sound at all; the
+script then reads changes made on the MPC by itself. With "non" (no), it reads nothing by itself during playback, and a
+new page can briefly cut a sound.
 
-- Sur les écrans Mute, Matrix, Step Sequencer et Next Sequence de la MPC, une frappe de pad ferait autre chose :
-  l'OXI n'y lit rien, et passe sur Main quand tu écris sur un autre pad. Les autres écrans conviennent.
-- L'OXI met les 16 boutons de steps de la MPC en mode **Lock** (Shift + Next sur la MPC), indispensable pour la
-  lecture. Pour revenir ensuite au mode Follow sur la MPC : Shift + Prev.
-- Pendant un enregistrement, la grille n'est pas relue et seul le pad choisi est modifiable.
-- Coupe **Full Level** sur la MPC, sinon les frappes de lecture pourraient s'entendre.
-- Les steps sont des doubles croches en 4/4.
-- La MPC ne donne pas la longueur du clip. L'OXI l'apprend quand le clip joue, au plus tard après un tour complet
-  (« 1/4 » remplace « 1/? » à l'écran). À l'arrêt, une mesure identique à la précédente sur les 8 pads est prise
-  pour la fin ; appuie encore sur la flèche dans les 3 secondes pour continuer.
-- Si tu allonges un clip sur la MPC, la nouvelle longueur est apprise en jouant. À l'arrêt, appuie deux fois sur la
-  flèche droite.
-- `readLevel` et `quietLevel`, en haut de `oxiOneMpc.lua`, règlent la force des frappes de lecture.
+- On the MPC's Mute, Matrix, Step Sequencer and Next Sequence screens, a pad hit would do something else: the OXI reads
+  nothing there, and switches to Main when you write on another pad. The other screens are fine.
+- The OXI puts the MPC's 16 step buttons in **Lock** mode (Shift + Next on the MPC), which the reading needs. To go back
+  to Follow mode on the MPC afterwards: Shift + Prev.
+- During recording, the grid is not read again and only the selected pad can be edited.
+- Turn off **Full Level** on the MPC, or the reading hits could be heard.
+- The steps are sixteenth notes in 4/4.
+- The MPC does not give the clip's length. The OXI learns it while the clip plays, after one full pass at the latest
+  ("1/4" replaces "1/?" on the screen). When stopped, a bar identical to the previous one on the 8 pads is taken for the
+  end; press the arrow again within 3 seconds to go on.
+- If you lengthen a clip on the MPC, the new length is learned by playing it. When stopped, press the right arrow twice.
+- `readLevel` and `quietLevel`, at the top of `oxiOneMpc.lua`, set the strength of the reading hits.
 
-### Encodeurs
+### Encoders
 
-Tourner règle les Q-Links. Appuyer sur l'encodeur 1 à 4 choisit le groupe de Q-Links. Mod passe au
-mixer de la piste (volume, pan, send 1, send 2). Shift = réglage fin.
+Turning them sets the Q-Links. Pressing encoder 1 to 4 chooses the Q-Link bank. Mod switches to the track's mixer
+(volume, pan, send 1, send 2). Shift = fine adjustment.
 
-### Partout
+### Everywhere
 
-Play, Stop (deux fois : retour au début), Rec = overdub, Shift + Rec = enregistrer, Shift + Play = tap
-tempo, Shift + Stop = arrêter tous les clips, Undo, Shift + Undo = redo, Save, Load = navigateur,
-Back = écran Matrix ou Main, Shift + Back = réglages de l'OXI.
+Play, Stop (twice: back to the start), Rec = overdub, Shift + Rec = record, Shift + Play = tap tempo, Shift + Stop = stop
+all clips, Undo, Shift + Undo = redo, Save, Load = browser, Back = Matrix or Main screen, Shift + Back = OXI settings.
 
-## Si ça ne marche pas
+## If it does not work
 
-- **L'OXI reste sur « attente du script » :** vérifie l'option Unverified Controller Scripts et que les
-  deux fichiers sont dans le même dossier. Regarde ensuite le nom exact du port de l'OXI dans les
-  réglages MIDI de la MPC : il doit figurer sur les lignes `input=` et `output=` de `oxiOneMpc.ini`.
-- **Les pads jouent plusieurs pistes à la fois :** ces pistes sont armées. **Shift + dernier pad de la ligne 8**
-  (vue Lancement) désarme toutes les pistes sauf celle qui est sélectionnée.
-- **« Versions differentes » :** installe le firmware et le script de la même version du projet.
-- **Tempo des clignotements :** ils suivent le BPM. Pour les caler exactement sur les temps, active
-  l'envoi de l'horloge MIDI vers le port de l'OXI dans les réglages de synchro de la MPC.
+- **The OXI stays on "attente du script" (waiting for the script):** check the Unverified Controller Scripts option and
+  that both files are in the same folder. Then look at the exact name of the OXI's port in the MPC's MIDI settings: it
+  must appear on the `input=` and `output=` lines of `oxiOneMpc.ini`.
+- **The pads play several tracks at once:** those tracks are armed. **Shift + last pad of row 8** (Launch view) disarms
+  every track except the selected one.
+- **"Versions differentes" (different versions):** install the firmware and the script from the same version of the
+  project.
+- **Blinking tempo:** it follows the BPM. To lock it exactly to the beats, send MIDI clock to the OXI's port in the MPC's
+  sync settings.
+- **The OXI's battery drains while connected to the MPC:** the OXI can ask for more than 500 mA, more than an ordinary
+  USB port gives. **Shift + Back** shows the voltage, "USB" if a power supply is recognised, and the change over 10
+  minutes. If it drops, lower the pad brightness (encoder 1) or put a **powered** USB hub between the MPC and the OXI.
+  Without "USB" on the screen, change cable or port.
+- **"Oops! Your MPC recovered from an internal error":** MPC 3.11.0 can crash when you turn Unverified Controller Scripts
+  off and on again. Since script 1.2 this works, but restarting the MPC is still the safest. After a crash, the MPC turns
+  off every Enhancements option: turn scripts back on and, if you use it, network sharing.
 
-- **La batterie de l'OXI baisse, branché à la MPC :** l'OXI peut demander plus de 500 mA, plus que ce que donne
-  un port USB ordinaire. **Shift + Back** affiche la tension, « USB » si une alimentation est reconnue, et
-  l'évolution sur 10 minutes. Si elle baisse, réduis la luminosité des pads (encodeur 1) ou intercale un hub
-  USB **alimenté** entre la MPC et l'OXI. Sans « USB » à l'écran, change de câble ou de port.
-- **« Oops! Your MPC recovered from an internal error » :** MPC 3.11.0 peut planter quand on désactive puis
-  réactive Unverified Controller Scripts. Depuis le script 1.2 la manipulation passe, mais un redémarrage de
-  la MPC reste le plus sûr. Après un plantage, elle coupe
-  toutes les options d'Enhancements : réactive les scripts et, si tu t'en sers, le partage réseau.
+## Customise
 
-## Personnaliser
+The first settings in `oxiOneMpc.lua` can be changed without touching the firmware: brightness, acceleration, start-up
+view, velocity. Restart the MPC afterwards to reload the script.
 
-Les premiers réglages de `oxiOneMpc.lua` se changent sans toucher au firmware : luminosité, accélération,
-vue de démarrage, vélocité. Redémarre ensuite la MPC pour recharger le script.
+## Build and test
 
-## Compiler et tester
-
-Il faut CMake, `arm-none-eabi-gcc` et le SDK avec ses sous-modules :
+You need CMake, `arm-none-eabi-gcc` and the SDK with its submodules:
 
 ```sh
 git clone --recursive https://github.com/transistor2441/OXI-ONE-MK1-SDK
 cmake -S firmware -B build -DOXI_SDK=$PWD/OXI-ONE-MK1-SDK
 cmake --build build
-tests/run.sh $PWD/OXI-ONE-MK1-SDK      # gcc, pkg-config et liblua5.4-dev
+tests/run.sh $PWD/OXI-ONE-MK1-SDK      # gcc, pkg-config and liblua5.4-dev
 ```
 
-## Suite prévue
+## What comes next
 
-- [x] Étape 1 : clips, arrangement, scènes, mutes, transport, Q-Links, mixer, pads
-- [ ] Étape 2 : step sequencer et effets aux pads
-- [ ] Étape 3 : moteur génératif qui tourne pendant le contrôle de la MPC. Première pièce (firmware 1.4, script 1.12) :
-  le bouton **3** ouvre la page de [MPCbeatGen](https://github.com/transistor2441/MPCbeatGen) 0.3 (option OXI Control),
-  qui la dessine et l'écoute lui-même par le port de l'OXI (pads et encodeurs sur le canal 13, CC 120 = page montrée).
+- [x] Step 1: clips, arrangement, scenes, mutes, transport, Q-Links, mixer, pads
+- [ ] Step 2: step sequencer and effects on the pads
+- [ ] Step 3: a generative engine that runs while controlling the MPC. First piece (firmware 1.4, script 1.12): button
+  **3** opens the page of [MPCbeatGen](https://github.com/transistor2441/MPCbeatGen) 0.3 (OXI Control option), which
+  draws it and listens to it itself through the OXI's port (pads and encoders on channel 13, CC 120 = page shown).
 
-## Crédits
+## Credits
 
-`install/oxi_one_upload.py` vient du SDK d'OXI Instruments (licence MIT, `install/LICENCE-SDK-OXI.txt`), sur
-lequel le firmware est bâti. La police de l'écran est la police X11 5x7, du domaine public.
+`install/oxi_one_upload.py` comes from the OXI Instruments SDK (MIT licence, `install/LICENCE-SDK-OXI.txt`), on which the
+firmware is built. The screen font is the X11 5x7 font, in the public domain.
 
-## Remerciements
+## Thanks
 
-La page Steps s'appuie sur ce qu'ont mesuré et partagé [drj-io/MPC-Control](https://github.com/drj-io/MPC-Control)
-et [sd88me/MPC-ForceLink](https://github.com/sd88me/MPC-ForceLink), une Akai Force qui pilote une MPC Live III.
+The Steps page builds on what [drj-io/MPC-Control](https://github.com/drj-io/MPC-Control) and
+[sd88me/MPC-ForceLink](https://github.com/sd88me/MPC-ForceLink), an Akai Force that drives an MPC Live III, measured and
+shared.
 
 ## Licence
 
-Le code de MPCoxiOne est sous licence MIT, voir [LICENSE](LICENSE). Le firmware compilé (`install/oxi_one_mpc.bin` et
-`.syx`) contient aussi le SDK d'OXI Instruments, TinyUSB, les pilotes de STMicroelectronics, CMSIS et newlib, qui
-gardent leurs licences : `install/LICENCE-SDK-OXI.txt` et `install/LICENCES-TIERCES.txt`.
+MPCoxiOne's code is under the MIT licence, see [LICENSE](LICENSE). The compiled firmware (`install/oxi_one_mpc.bin` and
+`.syx`) also contains the OXI Instruments SDK, TinyUSB, STMicroelectronics drivers, CMSIS and newlib, which keep their own
+licences: `install/LICENCE-SDK-OXI.txt` and `install/LICENCES-TIERCES.txt`.
