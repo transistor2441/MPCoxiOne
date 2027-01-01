@@ -214,12 +214,14 @@ for _, name in ipairs({ "Track", "Main Track" }) do
 end
 
 -- Pads page
+for _, t in ipairs(model.tracks) do t.Was = t.Type; t.Type = "Drum"; end;
 for i = 0, 127 do model.padColour[i] = i % 16 < 12 and (0xFF000000 | colours[i // 16 + 1]) or 0; end; M.sync();
 click(B.KEYBOARD); check("pads page", hw.bled(LED.KEYBOARD) and not hw.bled(LED.SEQ1)); eq("pads header", header(), "PADS A-H"); shot("pads");
 pad(0, 7); eq("bottom left is A01", M.toPads[#M.toPads][2], 0); eq("released", M.toPads[#M.toPads][1], false); eq("velocity", M.toPads[#M.toPads - 1][3], 100);
 pad(4, 7); eq("B01", M.toPads[#M.toPads][2], 16); pad(15, 0); eq("top right is H16", M.toPads[#M.toPads][2], 127); check("unassigned pad dark", dark(0, 4)); check("assigned pad lit", not dark(0, 7));
 down(B.SHIFT); hw.pad(1, 7, true); run(20); eq("Shift = full velocity", M.toPads[#M.toPads][3], 127); hw.pad(1, 7, false); up(B.SHIFT);
-do  -- Shift + Keyboard: the MPC's Pad Perform window
+do  -- Shift + Keyboard with a firmware before 1.5: the MPC's Pad Perform window
+    M.oldFirmware = true; oxiOneMpc.HandleMIDICC(15, 118, 0); run(100);
     local cur, kind = model.cur, model.tracks[model.cur + 1].Type;
     local function both() down(B.SHIFT); click(B.KEYBOARD); up(B.SHIFT); M.sync(); run(20); end
     model.tracks[cur + 1].Type = "Plugin"; M.sync(); both(); eq("Pad Perform opens", model.popup, "Pad Perform"); eq("the pads stay", header(), "PADS A-H"); eq("says where", toastText(), "Regle sur l'ecran MPC");
@@ -227,12 +229,55 @@ do  -- Shift + Keyboard: the MPC's Pad Perform window
     click(B.KEYBOARD); both(); eq("from the clips too", model.popup, "Pad Perform"); eq("on the pads page", header(), "PADS A-H"); both();
     model.popup = "Save"; M.sync(); both(); eq("another window stays", model.popup, "Save"); model.popup = "No Popup"; M.sync();
     model.tracks[cur + 1].Type = "Drum"; M.sync(); both(); eq("not on a drum track", model.popup, "No Popup"); eq("and says so", toastText(), "Sans effet: piste Drum");
-    model.tracks[cur + 1].Type = kind; M.sync(); run(100);
+    model.tracks[cur + 1].Type = kind; M.oldFirmware = nil; M.sync(); run(3000);
 end
 click(B.MUTE); eq("pad mute screen", model.mode, "Pad Mute"); eq("shown", header(), "PADS: MUTES"); click(B.MUTE); eq("and back", model.mode, "Main Mode");
 click(B.RIGHT); eq("arrows change the track here", model.cur, 7);
 hw.pad(2, 7, true); run(20); click(B.SEQ1); hw.pad(2, 7, false); run(20); check("a pad held across pages is let go", M.toPads[#M.toPads][1] == false and M.toPads[#M.toPads][2] == 2);
 check("clips page again", hw.bled(LED.SEQ1) and not dark(0, 0));
+
+-- The OXI's own keyboard: real notes for the track (firmware 1.5)
+do
+    local cur, was = model.cur, #M.unmapped;
+    local track = model.tracks[cur + 1]; local name, kind = track.Name, track.Was;
+    local function named(n, t) track.Name, track.Type = n, t; M.sync(); run(150); end
+    local function since(from) local on, off = {}, {}; for i = from + 1, #M.unmapped do local m = M.unmapped[i]; if m[1] == 0x90 and m[3] > 0 then on[#on + 1] = m[2]; elseif m[1] == 0x80 or m[1] == 0x90 then off[#off + 1] = m[2]; end end; return table.concat(on, " "), table.concat(off, " "); end
+    local function play(x, y) local from = #M.unmapped; hw.pad(x, y, true); run(20); local on = since(from); hw.pad(x, y, false); run(20); local _, off = since(from); eq("what starts stops " .. x .. "," .. y, off, on); return on; end
+    local function setting(i, value) for _ = 1, 80 do if text(29 + i // 2 * 22, i % 2 * 66, 12) == value then return; end; hw.turn(i, 1); run(40); end; for _ = 1, 80 do if text(29 + i // 2 * 22, i % 2 * 66, 12) == value then return; end; hw.turn(i, -1); run(40); end; eq("setting " .. i, text(29 + i // 2 * 22, i % 2 * 66, 12), value); end
+    local function panel() down(B.SHIFT); click(B.KEYBOARD); up(B.SHIFT); run(120); end
+    for _, t in ipairs(model.tracks) do t.Type = t.Was or t.Type; end
+    click(B.KEYBOARD); named("Synth", "Plugin"); eq("keyboard header", header(), "C Major 1"); shot("keys");
+    eq("C1", play(0, 7), "36"); eq("next degree", play(1, 7), "38"); eq("a fourth up in the scale", play(0, 6), "41"); eq("top right", play(15, 0), "98"); eq("velocity", M.unmapped[#M.unmapped - 1][3], 100);
+    check("the root stands out", led(0, 7)[1] + led(0, 7)[2] + led(0, 7)[3] > led(1, 7)[1] + led(1, 7)[2] + led(1, 7)[3]);
+    down(B.SHIFT); hw.pad(0, 7, true); run(20); eq("Shift = full velocity", M.unmapped[#M.unmapped][3], 127); hw.pad(0, 7, false); up(B.SHIFT); run(20);
+    hw.pad(7, 7, true); run(40); check("the same note elsewhere lights up", led(4, 6)[1] >= 8, table.concat(led(4, 6), " ")); hw.pad(7, 7, false); run(40);
+    click(B.UP); eq("octave up", play(0, 7), "48"); click(B.DOWN); eq("and down", play(0, 7), "36");
+    panel(); eq("panel 1", text(21, 0, 12), "Type"); eq("type", text(29, 0, 12), "Notes"); eq("root", text(21, 66, 12) .. "=" .. text(29, 66, 12), "Tonique=C"); eq("scale", text(43, 0, 12) .. "=" .. text(51, 0, 12), "Gamme=Major"); eq("octave", text(51, 66, 12), "1"); shot("keys settings");
+    setting(2, "Minor"); setting(1, "D"); eq("D minor", play(0, 7) .. " " .. play(2, 7), "38 41"); eq("in the header", header(), "D Minor 1");
+    setting(0, "Chromatic"); eq("chromatic", play(0, 7) .. " " .. play(1, 7) .. " " .. play(0, 6), "38 39 43"); check("notes out of the scale are dim", led(1, 7)[1] < led(2, 7)[1]);
+    setting(0, "Chords"); eq("D minor triad", play(0, 7), "38 41 45"); eq("E dim", play(1, 7), "40 43 46");
+    panel(); eq("panel 2", text(21, 0, 12), "Disposition"); setting(1, "7th"); eq("with its 7th", play(0, 7), "38 41 45 48"); setting(1, "Triad"); setting(2, "Renvers 1"); eq("inverted", play(0, 7), "50 41 45"); setting(2, "Normal");
+    setting(0, "Octaves"); eq("rows are octaves", play(0, 6), "50 53 57"); setting(0, "Piano"); eq("piano: white keys in the scale", play(1, 7), "38 41 45"); eq("silent outside", play(0, 6), ""); setting(0, "Quartes");
+    local from = #M.unmapped; hw.pad(0, 7, true); run(20); hw.pad(2, 7, true); run(20); hw.pad(0, 7, false); run(20); local _, off = since(from); check("a note two chords share goes on", not (" " .. off:match("45(.*)$") .. " "):find(" 45 ", 1, true), off); hw.pad(2, 7, false); run(20);
+    local sounding = {}; for i = from + 1, #M.unmapped do local m = M.unmapped[i]; sounding[m[2]] = m[1] == 0x90 and m[3] > 0 or nil; end; eq("nothing hangs", next(sounding), nil);
+    from = #M.unmapped; hw.pad(0, 7, true); run(20); panel(); eq("third press closes the panel", text(11, 113, 3) ~= "KEY", true); panel(); setting(0, "Notes"); hw.pad(0, 7, false); run(20); sounding = {}; for i = from + 1, #M.unmapped do local m = M.unmapped[i]; sounding[m[2]] = m[1] == 0x90 and m[3] > 0 or nil; end; eq("nothing hangs when the map changes under a held pad", next(sounding), nil);
+    setting(0, "Chrom Chords"); panel(); setting(1, "Min7"); eq("minor 7th anywhere", play(1, 7), "39 42 46 49"); panel(); panel();
+    setting(0, "Progressions"); eq("a progression: 1 5 6 4 of D minor", play(0, 7) .. "/" .. play(1, 7) .. "/" .. play(2, 7) .. "/" .. play(3, 7), "38 41 45/45 48 52/46 50 53/43 46 50"); eq("then with 7ths", play(4, 7), "38 41 45 48"); check("header", header():sub(1, 6) == "PROG D", header()); shot("keys progressions");
+    setting(0, "MPC"); M.toPads = {}; pad(0, 7); eq("MPC: back to its pads", #M.toPads, 2); eq("as before", header(), "PADS A-H"); setting(0, "Notes");
+    -- another track keeps its own type, the key is shared
+    named("Bass", "Keygroup"); eq("same key on a new track", play(0, 7), "38"); setting(3, "0"); eq("own octave", play(0, 7), "26"); named("Synth", "Plugin"); eq("the other one kept its octave", play(0, 7), "38");
+    named("Kit", "Drum"); M.toPads = {}; pad(0, 7); eq("a drum track keeps the MPC's pads", #M.toPads, 2); eq("its header", header(), "PADS A-H");
+    -- the rule for MPCtakt
+    named("MPCtakt 1", "Plugin"); eq("MPCtakt", header(), "MPCTAKT C-2"); eq("pad 1 is C-2", play(0, 7), "0"); eq("second row of the bank", play(0, 6), "4"); eq("bank B", play(4, 7), "16"); eq("bank E", play(0, 3), "64"); eq("last", play(15, 0), "127"); click(B.UP); eq("arrows do not shift it", play(0, 7), "0"); eq("settings", text(29, 0, 12) .. "," .. text(29, 66, 12) .. "," .. text(51, 0, 12) .. "," .. text(51, 66, 12), "Chromatic,C,Chromatic,-2");
+    named("Synth", "Plugin"); eq("the song's key is untouched", header(), "D Minor 1"); setting(2, "Major"); setting(1, "C"); setting(0, "Notes");
+    click(B.SEQ1); check("leaving closes the panel", text(21, 0, 12) ~= "Type"); eq("clips", header(), "P1-16 L1-6"); click(B.KEYBOARD); eq("and back", play(0, 7), "36");
+    click(B.MUTE); M.toPads = {}; pad(0, 7); eq("Pad Mute uses the MPC's pads", #M.toPads, 2); click(B.MUTE);
+    -- an older firmware
+    M.oldFirmware = true; oxiOneMpc.HandleMIDICC(15, 118, 0); run(150); M.toPads = {}; pad(0, 7); eq("firmware before 1.5: as before", #M.toPads, 2); panel(); eq("and the MPC's window", model.popup, "Pad Perform"); panel(); M.oldFirmware = nil; run(3000); eq("keyboard again", play(0, 7), "36");
+    -- unplugged script with a chord held
+    hw.pad(0, 7, true); run(20); from = #M.unmapped; oxiOneMpc.OnUnload(); run(50); local _, gone = since(from); eq("script gone: the note stops", gone, "36"); hw.pad(0, 7, false); oxiOneMpc.OnLoad(); M.sync(); run(3000); click(B.KEYBOARD); eq("keyboard after a reload", play(0, 7), "36");
+    named(name, kind); click(B.SEQ1); while #M.unmapped > was do table.remove(M.unmapped); end; run(200);
+end
 
 -- MPCtakt's colours on the Pads page (sent by the sampler itself, not by the script)
 local function takt(cols)
@@ -242,6 +287,7 @@ local function takt(cols)
 end
 local function same(a, b) return a[1] == b[1] and a[2] == b[2] and a[3] == b[3]; end
 local tc = {}; for k = 1, 16 do tc[k] = k == 5 and { 0, 0, 0 } or { 120, 4 * k, 0 }; end
+local taktTrack = model.tracks[model.cur + 1]; taktTrack.Type = "Drum"; M.sync();
 click(B.KEYBOARD); run(100); local mpcA01, mpcB01 = led(0, 7), led(4, 7);
 takt(tc); run(60); check("sampler colours alone change nothing", same(led(0, 7), mpcA01));
 local trackName = model.tracks[model.cur + 1].Name;
@@ -269,7 +315,8 @@ run(5500); check("the MPC's colours once the sampler stops", same(led(0, 7), mpc
 takt(tc); run(60); check("and its colours when it starts again", same(led(0, 7), a01));
 model.tracks[model.cur + 1].Name = trackName; M.sync(); run(100); check("another track: the MPC's colours", same(led(0, 7), mpcA01));
 model.tracks[model.cur + 1].Name = "MPCTAKT 2"; M.sync(); run(100); takt(tc); run(60); check("name in any case", same(led(0, 7), a01));
-click(B.SEQ1); run(100); takt(tc); run(60); check("clips page untouched", not dark(0, 0)); click(B.KEYBOARD); run(100);
+taktTrack.Type = "Plugin"; M.sync(); run(100); takt(tc); run(60); eq("with the keyboard too", header() .. tostring(same(led(0, 7), a01)) .. tostring(dark(4, 7)), "MPCTAKT C-2truetrue"); taktTrack.Type = "Drum"; M.sync(); run(100);
+click(B.SEQ1); run(100); takt(tc); run(60); check("clips page untouched", not dark(0, 0)); click(B.KEYBOARD); run(100); taktTrack.Type = taktTrack.Was; M.sync(); run(100);
 check("pads page again", same(led(0, 7), a01));
 model.tracks[model.cur + 1].Name = trackName; M.sync(); click(B.SEQ1); run(5500);
 
@@ -429,7 +476,7 @@ math.randomseed(7); for _ = 1, 20000 do local t = { "\xF0" }; if math.random(4) 
 
 eq("no window outline: MPC 3.11.0 crashes on it after a script reload", count("Show") + count("Hide"), 0);
 -- Only the heartbeat may reach the MPC's tracks, while no script is loaded
-for _, m in ipairs(M.unmapped) do check("message nobody handles", m[1] == 0xBF and m[2] == 119, table.concat(m, " ")); end
+for _, m in ipairs(M.unmapped) do check("message nobody handles", m[1] == 0xBF and (m[2] == 119 or m[2] == 118), table.concat(m, " ")); end
 for _, e in ipairs(scriptErrors) do failed = failed + 1; realPrint("SCRIPT ERROR " .. e); end
 local f = assert(io.open(dir .. "shots.json", "w")); f:write("{" .. table.concat(shots, ",") .. "}"); f:close();
 realPrint(passed .. " passed, " .. failed .. " failed");

@@ -2,7 +2,7 @@
 
 [English](MANUAL.md) · **Français** · [Retour au README](../README.fr.md)
 
-Firmware 1.4, script 1.13. MPCoxiOne est **en développement** : les commandes peuvent encore changer. Testé sur une MPC Live
+Firmware 1.5, script 1.14. MPCoxiOne est **en développement** : les commandes peuvent encore changer. Testé sur une MPC Live
 III uniquement. Les lignes se comptent depuis le haut : la ligne 1 est la plus haute, la ligne 8 la plus basse.
 
 ## Faciles à confondre
@@ -23,7 +23,7 @@ III uniquement. Les lignes se comptent depuis le haut : la ligne 1 est la plus h
 | **2** | page Steps ; encore : relit la grille | affiche l'état du script |
 | **3** | page de [MPCbeatGen](https://github.com/transistor2441/MPCbeatGen) ; encore : page Clips | |
 | **4** | rien pour l'instant (« Effets: plus tard ») | |
-| **Keyboard** (Preview) | page Pads ; encore : page Clips | ouvrir ou fermer la fenêtre Pad Perform de la MPC |
+| **Keyboard** (Preview) | page Pads ; encore : page Clips | réglages du clavier : gamme, accords… |
 | **Arranger** | vue Lancement / vue Clips | |
 | **Play** | lecture / arrêt | tap tempo |
 | **Stop** | arrêt ; à l'arrêt, retour au début | arrête tous les clips |
@@ -71,10 +71,31 @@ vue Lancement.
 Les 128 pads de la piste : banques A à D en bas, E à H en haut. Shift = vélocité 127. Mute ouvre l'écran
 Pad Mute de la MPC. Les flèches 16 et 64 changent de piste.
 
-**Gammes, accords et progressions.** Shift + Keyboard ouvre la fenêtre **Pad Perform** de la MPC (Chromatic, Notes,
-Chords, Chromatic Chords, Progressions, Custom). Les réglages se font sur l'écran de la MPC, car un script ne peut ni les
-lire ni les changer. Les pads de l'OXI doivent les suivre ; les accords et progressions n'ont pas encore été vérifiés.
-Sans effet sur une piste Drum.
+### Le clavier de l'OXI (firmware 1.5, script 1.14)
+
+Sur une piste Plugin, Keygroup, MIDI ou CV, l'OXI joue ses propres notes, sans passer par Pad Perform. Les toniques ont la
+couleur de la piste ; un pad tenu éclaire les autres pads qui jouent la même note. Flèches 48 et 32 : octave.
+
+**Shift + Keyboard** ouvre les réglages sur les 4 encodeurs, encore : le second écran, encore : fermer. On continue à jouer
+pendant les réglages.
+
+| Écran | Encodeur 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| 1 | **Type** | **Tonique** | **Gamme** (20) | **Octave** (-2 à 6) |
+| 2 | **Disposition** | **Accord** | **Voicing** | **Velocite** |
+
+- **Type.** *Notes* : seulement la gamme. *Chromatic* : toutes les notes, celles hors gamme sombres. *Chords* : accords de la
+  gamme. *Chrom Chords* : le même accord partout. *Progressions* : une progression par ligne (de bas en haut 1-5-6-4,
+  1-6-4-5, 6-4-1-5, 2-5-1-6, 1-4-5-4, 1-7-6-7, 1-3-4-5, 4-5-3-6), par groupes de 4 pads : simple, avec septièmes,
+  renversée, à l'octave. *MPC* : les pads de la MPC, qui suivent Pad Perform.
+- **Disposition.** *Quartes*, *Octaves* (une par ligne), *Pads 4x4* (les banques de la MPC), *Piano*.
+- La tonique et la gamme sont communes aux pistes ; le reste est gardé pour chaque piste. Un script ne peut rien
+  enregistrer : ces choix reviennent au départ au redémarrage de la MPC. Le départ se règle en haut du script.
+- **Règle MPCtakt.** Sur une piste Plugin dont le nom contient « MPCtakt » : Chromatic, C, Pads 4x4, première note C-2. Le
+  script ne voit pas le plugin, seulement le nom de la piste.
+- La piste doit recevoir le MIDI de l'OXI (entrée MIDI « All Ports »). Une piste Drum garde les pads de la MPC.
+- La page Steps passe toujours par les pads de la MPC, donc par Pad Perform.
+- Avec un firmware avant 1.5, Shift + Keyboard ouvre la fenêtre Pad Perform de la MPC.
 
 **Couleurs de MPCtakt** (firmware 1.3, script 1.11, MPCtakt 0.52). Le sampler
 [MPCtakt](https://github.com/transistor2441/MPCtakt) envoie lui-même ses couleurs à l'OXI quand son option
@@ -167,4 +188,5 @@ En haut de `oxiOneMpc.lua`. Redémarre la MPC après un changement.
 | `showWindow` | false | Affiche un cadre « OXI » sur la MPC. Laisse-le éteint : MPC 3.11.0 peut planter quand le script est rechargé. |
 | `quietLevel`, `readLevel` | 0.003, 0.01 | Force des frappes qui lisent la page Steps. |
 | `qlinkColumns` | true | Mêmes groupes de 4 Q-Links que la MPC ; false : par lignes. |
+| `keysType`, `keysRoot`, `keysScale`, `keysOctave`, `keysLayout` | Notes, C, Major, 1, Quartes | Clavier au démarrage. |
 | `taktColours`, `taktName` | true, "MPCtakt" | Couleurs de MPCtakt sur la page Pads, pour les pistes dont le nom contient ce texte. |

@@ -1,6 +1,6 @@
 #ifndef APP_H
 #define APP_H
-#define APP_VERSION "1.4"
+#define APP_VERSION "1.5"
 void app_init(void);
 /* One pass of the main loop; never waits. */
 void app_tick(void);

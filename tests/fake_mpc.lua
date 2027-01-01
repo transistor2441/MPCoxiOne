@@ -254,7 +254,7 @@ local function build(device)
             JumpToBeginning = call("JumpToBeginning"), Record = call("Record", function() model.rec = model.playing and 2 or 1; end),
             Overdub = call("Overdub", function() model.dub = model.playing and 2 or 1; end), PlayheadPosition = slow(function() return math.floor(seq.position); end), GetEndOrLoop = function() return 15360; end, GetLoopStart = function() return 0; end, RecordOff = call("RecordOff", function() model.rec, model.dub = 0, 0; end) }),
         project = strict("project", { BPM = prop("BPM", function() return model.bpm; end, function(v) model.bpm = v; end) }),
-        tracks = strict("tracks", { normalTracks = normal, currentTrack = strict("currentTrack", {
+        tracks = strict("tracks", { normalTracks = normal, currentTrack = strict("currentTrack", { Type = prop("cur.Type", function() local t = model.tracks[model.cur + 1]; return t and t.Type or "Drum"; end),
             Name = prop("cur.Name", function() return cur() and cur().Name or ""; end), Index = prop("cur.Index", function() return model.cur; end),
             Next = call("Next", function() model.cur = math.min(#model.tracks - 1, model.cur + 1); end), Previous = call("Previous", function() model.cur = math.max(0, model.cur - 1); end) }) }),
         engineMode = strict("engineMode", { CurrentMode = prop("CurrentMode", function() return model.mode; end), CurrentPopup = prop("CurrentPopup", function() return model.popup; end),
@@ -309,6 +309,7 @@ end
 M.toPads, M.toQLinks, M.unmapped = {}, {}, {};
 function M.receive(status, a, b)
     local ch, kind, k = status & 15, status & 0xF0, (status & 15) * 128 + a;
+    if M.oldFirmware and a == 118 then b = 0; end
     if kind == 0xB0 then
         if M.map.scriptCC[k] then oxiOneMpc.HandleMIDICC(ch, a, b);
         elseif M.map.qlink[k] then

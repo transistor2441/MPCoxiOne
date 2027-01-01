@@ -73,6 +73,14 @@ static bool toast_on;
 
 static bool route_direct;
 static bool route_remote;           /* page 3 */
+static bool route_keys;             /* the pads play the notes of CMD_KEYS */
+typedef struct {
+    uint8_t count;
+    uint8_t note[KEY_NOTES];
+} key_t8;
+static key_t8 key_map[PADS];
+static key_t8 key_held[PADS];       /* what each held pad started */
+static uint8_t key_sounding[128];   /* how many held pads play this note */
 static uint8_t remote_rgb[PADS][3];
 static char remote_texts[TXT_COUNT][TEXT_MAX + 1];
 static uint8_t remote_bars[ENC_COUNT];
@@ -152,6 +160,29 @@ static void send_note(uint8_t channel, uint8_t note, uint8_t velocity)
     send3((uint8_t)((velocity ? 0x90 : 0x80) | channel), note, velocity);
 }
 
+static void key_press(uint8_t pad, uint8_t velocity)
+{
+    key_held[pad] = key_map[pad];
+    for (int i = 0; i < key_held[pad].count; i++) {
+        uint8_t note = key_held[pad].note[i];
+        if (key_sounding[note]++) {
+            send_note(CH_KEYS, note, 0);    /* two pads, one note: play it again */
+        }
+        send_note(CH_KEYS, note, velocity);
+    }
+}
+
+static void key_release(uint8_t pad)
+{
+    for (int i = 0; i < key_held[pad].count; i++) {
+        uint8_t note = key_held[pad].note[i];
+        if (key_sounding[note] && --key_sounding[note] == 0) {
+            send_note(CH_KEYS, note, 0);
+        }
+    }
+    key_held[pad].count = 0;
+}
+
 /* ---- Link ---- */
 
 static void clear_surface(void)
@@ -165,6 +196,8 @@ static void clear_surface(void)
     recording = 0;
     route_direct = false;
     route_remote = false;
+    route_keys = false;
+    memset(key_map, 0, sizeof(key_map));
     memset(overlay, 0, sizeof(overlay));
     memset(remote_rgb, 0, sizeof(remote_rgb));
     memset(remote_texts, 0, sizeof(remote_texts));
@@ -176,6 +209,7 @@ static void unlink_script(void)
 {
     /* Let go of held pads, or a note could hang. Dropped if the cable is out. */
     for (int i = 0; i < PADS; i++) {
+        key_release((uint8_t)i);
         if (pad_sent[i]) {
             send_note((uint8_t)(pad_sent[i] - 1), (uint8_t)i, 0);
             pad_sent[i] = 0;
@@ -327,11 +361,23 @@ static void handle_sysex(const uint8_t *m, size_t len)
             }
         }
         break;
+    case CMD_KEYS:
+        for (size_t i = 0; i + 1 < n && i + 1 + d[i + 1] < n; i += 2u + d[i + 1]) {
+            if (d[i] < PADS && d[i + 1] <= KEY_NOTES) {
+                key_t8 *k = &key_map[d[i]];
+                k->count = d[i + 1];
+                for (int j = 0; j < k->count; j++) {
+                    k->note[j] = d[i + 2 + j] & 0x7F;
+                }
+            }
+        }
+        break;
     case CMD_PAD_ROUTE:
         if (n >= 2) {
             bool was = route_remote;
             route_direct = d[0] == 1;
             route_remote = d[0] == 2;
+            route_keys = d[0] == 3;
             direct_velocity = d[1] ? d[1] : 1;
             if (route_remote != was) {
                 send3(0xB0 | CH_REMOTE, CC_REMOTE, route_remote ? 1 : 0);
@@ -388,6 +434,7 @@ static void link_tick(uint32_t now)
     }
     if (now - last_hello >= (linked && !need_all ? HELLO_LINKED_MS : HELLO_WAIT_MS)) {
         last_hello = now;
+        send3(0xB0 | CH_SCRIPT, CC_FEATURES, FEATURE_KEYS);
         send3(0xB0 | CH_SCRIPT, CC_HELLO, (uint8_t)(PROTO_VERSION + (need_all ? HELLO_FRESH : 0)));
     }
 }
@@ -437,10 +484,13 @@ static void read_controls(uint32_t now)
         if (e.is_pad) {
             uint8_t note = (uint8_t)(e.y * PADS_COLUMNS + e.x);
             if (!e.pressed) {
+                key_release(note);
                 if (pad_sent[note]) {
                     send_note((uint8_t)(pad_sent[note] - 1), note, 0);
                     pad_sent[note] = 0;
                 }
+            } else if (linked && route_keys) {
+                key_press(note, button_pressed(BTN_SHIFT) ? 127 : direct_velocity);
             } else if (linked) {
                 uint8_t channel = route_remote ? CH_REMOTE : route_direct ? CH_DIRECT : CH_SCRIPT;
                 uint8_t velocity = !route_direct || button_pressed(BTN_SHIFT) ? 127 : direct_velocity;
@@ -625,6 +675,9 @@ static void render_pads(uint32_t now, uint8_t phase)
             c = (pad_colour_t){MODE_SOLID, remote_rgb[i][0], remote_rgb[i][1], remote_rgb[i][2]};
         } else if (linked) {
             overlay_colour(i, now, &c);
+        }
+        if (linked && route_keys && key_map[i].count == 1 && key_sounding[key_map[i].note[0]]) {
+            c = (pad_colour_t){MODE_SOLID, 70, 70, 70};     /* the same note as a held pad */
         }
         unsigned bright = mode_brightness(c.mode, phase);
         if (pad_pressed(x, y)) {

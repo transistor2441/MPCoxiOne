@@ -24,13 +24,16 @@ local settings = {
     readLevel = 0.01,         -- page Steps : force (0 a 1) des frappes qui choisissent un pad pour le lire
     qlinkColumns = true,      -- true : memes groupes de 4 Q-Links que la MPC ; false : par lignes
     taktColours = true,       -- page Pads : les couleurs du sampler MPCtakt (son option "OXI Colors")
+    keysType = "Notes",       -- clavier de l'OXI, au demarrage : MPC, Notes, Chromatic, Chords, Chrom Chords, Progressions
+    keysRoot = "C", keysScale = "Major", keysOctave = 1,
+    keysLayout = "Quartes",   -- Quartes, Octaves, Pads 4x4, Piano
     taktName = "MPCtakt",     -- ... sur les pistes dont le nom contient ce texte
 };
 
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.13";
+local scriptRevision = "1.14";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -402,7 +405,7 @@ local function virtualPad(column, row)
 end
 
 local function paintVirtual(column, row)
-    if page ~= "pads" then return; end
+    if page ~= "pads" or not late.virtualShown() then return; end
     local argb = int(mpc.controlSurface.pads.virtual[virtualPad(column, row)].Colour.value) & fullArgb;
     setPad(column, row, argb == 0 and off or colourOf(argb, 0.7));
 end
@@ -420,7 +423,7 @@ end
 
 local function sendOverlay()
     local on = settings.taktColours and page == "pads" and mpc.engineMode.CurrentMode.value ~= modePadMute
-        and isTaktTrack();
+        and isTaktTrack() and late.taktNotes();
     if overlayCache == on then return; end
     overlayCache = on;
     local values = {};
@@ -1346,6 +1349,314 @@ function steps.leave()
     steps.screen = nil;
 end
 
+-- Clavier de l'OXI (page Pads, firmware 1.5) ------------------------------------------------------
+--
+-- Un script ne peut ni jouer une note, ni lire ou changer Pad Perform. Ici l'OXI joue donc lui-meme de
+-- vraies notes MIDI sur la piste : le script lui dit quelles notes jouent chaque pad (CMD_KEYS), et
+-- tout se regle aux encodeurs. Type "MPC" rend les pads a la MPC, comme avant.
+
+local keys = {
+    command = 0x0F, featuresCC = 118,      -- CMD_KEYS et CC_FEATURES de proto.h
+    usable = false,        -- le firmware sait le faire (CC 118)
+    songs = nil,           -- tonique et gamme, communes a toutes les pistes
+    tracks = {},           -- nom de piste -> reglages
+    last = nil,            -- dernier reglage fait : modele des nouvelles pistes
+    sent = {},             -- pad -> notes connues de l'OXI
+    turned = {},           -- encodeur -> crans en attente
+    types = { "MPC", "Notes", "Chromatic", "Chords", "Chrom Chords", "Progressions" },
+    layouts = { "Quartes", "Octaves", "Pads 4x4", "Piano" },
+    roots = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" },
+    scales = {
+        { "Major", 0, 2, 4, 5, 7, 9, 11 }, { "Minor", 0, 2, 3, 5, 7, 8, 10 },
+        { "Harm Minor", 0, 2, 3, 5, 7, 8, 11 }, { "Melo Minor", 0, 2, 3, 5, 7, 9, 11 },
+        { "Dorian", 0, 2, 3, 5, 7, 9, 10 }, { "Phrygian", 0, 1, 3, 5, 7, 8, 10 },
+        { "Lydian", 0, 2, 4, 6, 7, 9, 11 }, { "Mixolydian", 0, 2, 4, 5, 7, 9, 10 },
+        { "Locrian", 0, 1, 3, 5, 6, 8, 10 }, { "Maj Penta", 0, 2, 4, 7, 9 },
+        { "Min Penta", 0, 3, 5, 7, 10 }, { "Blues", 0, 3, 5, 6, 7, 10 },
+        { "Phryg Dom", 0, 1, 4, 5, 7, 8, 10 }, { "Hungarian", 0, 2, 3, 6, 7, 8, 11 },
+        { "Dbl Harmonic", 0, 1, 4, 5, 7, 8, 11 }, { "Hirajoshi", 0, 2, 3, 7, 8 },
+        { "In Sen", 0, 1, 5, 7, 10 }, { "Whole Tone", 0, 2, 4, 6, 8, 10 },
+        { "Dim HW", 0, 1, 3, 4, 6, 7, 9, 10 }, { "Chromatic", 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 },
+    },
+    -- en degres de la gamme, depuis la note du pad
+    chords = {
+        { "Triad", 0, 2, 4 }, { "7th", 0, 2, 4, 6 }, { "9th", 0, 2, 4, 6, 8 }, { "Add9", 0, 2, 4, 8 },
+        { "6th", 0, 2, 4, 5 }, { "Sus2", 0, 1, 4 }, { "Sus4", 0, 3, 4 }, { "Power", 0, 4, 7 }, { "Octave", 0, 7 },
+    },
+    -- en demi-tons
+    chromChords = {
+        { "Major", 0, 4, 7 }, { "Minor", 0, 3, 7 }, { "7", 0, 4, 7, 10 }, { "Maj7", 0, 4, 7, 11 },
+        { "Min7", 0, 3, 7, 10 }, { "9", 0, 4, 7, 10, 14 }, { "Maj9", 0, 4, 7, 11, 14 }, { "Min9", 0, 3, 7, 10, 14 },
+        { "6", 0, 4, 7, 9 }, { "Min6", 0, 3, 7, 9 }, { "Sus2", 0, 2, 7 }, { "Sus4", 0, 5, 7 }, { "Dim", 0, 3, 6 },
+        { "Dim7", 0, 3, 6, 9 }, { "Min7b5", 0, 3, 6, 10 }, { "Aug", 0, 4, 8 }, { "Power", 0, 7, 12 },
+    },
+    voicings = { "Normal", "Renvers 1", "Renvers 2", "Ouvert", "+ Basse" },
+    -- une ligne de pads chacune, de bas en haut ; degres 1 a 7
+    progressions = { { 1, 5, 6, 4 }, { 1, 6, 4, 5 }, { 6, 4, 1, 5 }, { 2, 5, 1, 6 }, { 1, 4, 5, 4 }, { 1, 7, 6, 7 },
+        { 1, 3, 4, 5 }, { 4, 5, 3, 6 } },
+    piano = { [0] = 0, 2, 4, 5, 7, 9, 11 },
+    sharps = { [0] = 1, 3, false, 6, 8, 10, false },     -- touche noire au-dessus a droite de chaque blanche
+};
+
+function keys.indexOf(list, name, default)
+    for i, item in ipairs(list) do
+        if (type(item) == "table" and item[1] or item):lower() == tostring(name):lower() then return i; end
+    end
+    return default;
+end
+
+-- Reglages de la piste choisie, ou nil : piste Drum, audio... ou firmware trop ancien
+function keys.record()
+    if not keys.usable then return nil; end
+    local track = mpc.tracks.currentTrack;
+    local kind, name = track.Type.value, tostring(track.Name.value or "");
+    if kind ~= "Plugin" and kind ~= "Keygroup" and kind ~= "MIDI" and kind ~= "CV" then return nil; end
+    if keys.songs == nil then
+        keys.songs = { root = keys.indexOf(keys.roots, settings.keysRoot, 1) - 1,
+            scale = keys.indexOf(keys.scales, settings.keysScale, 1) };
+        keys.last = { type = keys.indexOf(keys.types, settings.keysType, 2),
+            layout = keys.indexOf(keys.layouts, settings.keysLayout, 1), chord = 1, voicing = 1 };
+    end
+    local record = keys.tracks[name];
+    if record == nil then
+        if keys.isTakt() then
+            -- MPCtakt : Chromatic, C, une note par pad depuis C-2, comme ses banques
+            record = { type = 3, layout = 3, octave = -2, chord = 1, voicing = 1, root = 0, scale = #keys.scales };
+        else
+            local l = keys.last;
+            record = { type = l.type, layout = l.layout, octave = settings.keysOctave, chord = l.chord, voicing = l.voicing };
+        end
+        keys.tracks[name] = record;
+    end
+    return record;
+end
+
+function keys.isTakt()
+    return mpc.tracks.currentTrack.Type.value == "Plugin"
+        and tostring(mpc.tracks.currentTrack.Name.value):lower():find(tostring(settings.taktName):lower(), 1, true) ~= nil;
+end
+
+-- Le pad de chaque banque joue-t-il la note que MPCtakt attend ? Alors ses couleurs sont justes
+function keys.likeTakt(record)
+    return record.type == 3 and record.layout == 3 and record.octave == -2 and (record.root or keys.songs.root) == 0;
+end
+
+-- Le clavier joue-t-il en ce moment ?
+function keys.active()
+    if page ~= "pads" or mpc.engineMode.CurrentMode.value == modePadMute then return nil; end
+    local record = keys.record();
+    return record ~= nil and record.type > 1 and record or nil;
+end
+
+function keys.key(record)
+    return record.root or keys.songs.root, keys.scales[record.scale or keys.songs.scale];
+end
+
+-- Degre de la gamme -> demi-tons au-dessus de la tonique
+function keys.degree(scale, d)
+    local n = #scale - 1;
+    return d // n * 12 + scale[d % n + 2];
+end
+
+-- Position d'un pad dans la suite des notes, selon la disposition ; nil : pad muet
+function keys.position(record, column, row, chromatic, perOctave)
+    local up = 7 - row;
+    if record.layout == 1 then return column + up * (chromatic and 5 or 3); end
+    if record.layout == 2 then return column + up * perOctave; end
+    return virtualPad(column, row);
+end
+
+function keys.spread(notes, voicing)
+    if voicing == 2 or voicing == 3 then
+        for i = 1, math.min(voicing - 1, #notes - 1) do notes[i] = notes[i] + 12; end
+    elseif voicing == 4 and #notes > 2 then
+        notes[2] = notes[2] + 12;
+    elseif voicing == 5 then
+        table.insert(notes, 1, notes[1] - 12);
+    end
+    return notes;
+end
+
+-- Notes d'un pad, et ce qui decide de sa couleur : "root", "in", "out"
+function keys.notes(record, column, row)
+    local root, scale = keys.key(record);
+    local base = (record.octave + 2) * 12 + root;
+    local steps, notes, role = #scale - 1, {}, "in";
+    if record.type == 6 then
+        -- 4 accords par progression : simples, avec 7e, renverses, puis une octave plus haut
+        local d = (keys.progressions[8 - row][column % 4 + 1] - 1) % steps;
+        local form = column // 4;
+        for _, step in ipairs(form == 1 and { 0, 2, 4, 6 } or { 0, 2, 4 }) do
+            notes[#notes + 1] = base + keys.degree(scale, d + step) + (form == 3 and 12 or 0);
+        end
+        keys.spread(notes, form == 2 and 2 or record.voicing);
+        role = d == 0 and "root" or "in";
+    elseif record.layout == 4 then
+        -- Piano : deux lignes par octave de clavier, les noires au-dessus des blanches
+        local up = 7 - row;
+        local octave, white = up // 2 * 2 + column // 7, column % 7;
+        local semitone = up % 2 == 0 and keys.piano[white] or keys.sharps[white];
+        if not semitone then return {}, "none"; end
+        local note = (record.octave + 2 + octave) * 12 + semitone;
+        local degree = nil;
+        for i = 2, #scale do if scale[i] == (note - root) % 12 then degree = i - 2; end end
+        role = degree == nil and "out" or degree == 0 and "root" or "in";
+        if degree == nil and (record.type == 2 or record.type == 4) then return {}, "none"; end
+        notes = keys.build(record, scale, note, degree);
+    elseif record.type == 2 or record.type == 4 then
+        local d = keys.position(record, column, row, false, steps);
+        role = d % steps == 0 and "root" or "in";
+        notes = keys.build(record, scale, base + keys.degree(scale, d), d % steps);
+    else
+        local p = keys.position(record, column, row, true, 12);
+        role = "out";
+        for i = 2, #scale do if scale[i] == p % 12 then role = i == 2 and "root" or "in"; end end
+        notes = keys.build(record, scale, base + p, nil);
+    end
+    local kept = {};
+    for _, note in ipairs(notes) do
+        if note >= 0 and note <= 127 then kept[#kept + 1] = note; end
+    end
+    -- un accord dont la fondamentale sort du clavier ne veut plus rien dire
+    if #kept < #notes and (#kept == 0 or notes[1] > 127) then return {}, "none"; end
+    return kept, role;
+end
+
+-- L'accord ou la note dont la fondamentale est `note`, le degre `d` de la gamme
+function keys.build(record, scale, note, d)
+    local notes = {};
+    if record.type == 4 then
+        local chord = keys.chords[math.min(record.chord, #keys.chords)];
+        for i = 2, #chord do notes[#notes + 1] = note + keys.degree(scale, d + chord[i]) - keys.degree(scale, d); end
+        return keys.spread(notes, record.voicing);
+    elseif record.type == 5 then
+        local chord = keys.chromChords[math.min(record.chord, #keys.chromChords)];
+        for i = 2, #chord do notes[#notes + 1] = note + chord[i]; end
+        return keys.spread(notes, record.voicing);
+    end
+    return { note };
+end
+
+function keys.paint(record)
+    local track = currentTrack();
+    local colour = track ~= nil and track.Colour.value or 0;
+    local look = { root = colourOf(colour, 0.9), ["in"] = { 34, 34, 34 }, out = { 7, 7, 7 }, none = off };
+    for column = 0, columns - 1 do
+        for row = 0, 7 do
+            local _, role = keys.notes(record, column, row);
+            if record.type == 6 then
+                -- un groupe de 4 sur deux plus clair, pour s'y retrouver
+                look["in"] = column // 4 % 2 == 0 and { 40, 40, 40 } or { 16, 16, 30 };
+            end
+            setPad(column, row, look[role]);
+        end
+    end
+end
+
+-- Tenir l'OXI au courant ; rend la route des pads : 1 MPC, 3 clavier
+function keys.sync()
+    local record = keys.active();
+    if record == nil then return 1; end
+    local out, size = {}, 0;
+    local function push()
+        if size > 0 then send(keys.command, table.concat(out)); end
+        out, size = {}, 0;
+    end
+    for pad = 0, columns * 8 - 1 do
+        local notes = keys.notes(record, pad % columns, pad // columns);
+        local entry = string.char(#notes, table.unpack(notes));
+        if keys.sent[pad] ~= entry then
+            keys.sent[pad] = entry;
+            if size + 1 + #entry > 240 then push(); end
+            out[#out + 1] = string.char(pad) .. entry;
+            size = size + 1 + #entry;
+        end
+    end
+    push();
+    return 3;
+end
+
+-- Reglages aux encodeurs : deux ecrans, Shift + Keyboard passe de l'un a l'autre puis ferme
+function keys.fields()
+    local record = keys.record();
+    if record == nil then return {}; end
+    local root, scale = keys.key(record);
+    if encoderMode == "keys1" then
+        return {
+            { "Type", keys.types[record.type], record.type, #keys.types, function(v) record.type = v; end },
+            { "Tonique", keys.roots[root + 1], root + 1, 12, function(v)
+                if record.root ~= nil then record.root = v - 1; else keys.songs.root = v - 1; end end },
+            { "Gamme", scale[1], record.scale or keys.songs.scale, #keys.scales, function(v)
+                if record.scale ~= nil then record.scale = v; else keys.songs.scale = v; end end },
+            { "Octave", tostring(record.octave), record.octave + 3, 9, function(v) record.octave = v - 3; end },
+        };
+    end
+    local chords = record.type == 5 and keys.chromChords or keys.chords;
+    local chord = math.min(record.chord, #chords);
+    local chordal = record.type == 4 or record.type == 5;
+    return {
+        { "Disposition", record.type == 6 and "-" or keys.layouts[record.layout], record.layout, #keys.layouts,
+            record.type ~= 6 and function(v) record.layout = v; end or nil },
+        { "Accord", chordal and chords[chord][1] or "-", chord, #chords, chordal and function(v) record.chord = v; end or nil },
+        { "Voicing", record.type >= 4 and keys.voicings[record.voicing] or "-", record.voicing, #keys.voicings,
+            record.type >= 4 and function(v) record.voicing = v; end or nil },
+        { "Velocite", tostring(settings.padVelocity), settings.padVelocity, 127, function(v) settings.padVelocity = v; end, true },
+    };
+end
+
+function keys.turn(encoder, ticks)
+    local field = keys.fields()[encoder + 1];
+    if field == nil or field[5] == nil then return; end
+    local by = ticks;
+    if not field[6] then                           -- une liste : deux crans par pas, sans acceleration
+        local sum = (keys.turned[encoder] or 0) + (ticks > 0 and 1 or -1);
+        if sum * ticks < 0 then sum = ticks > 0 and 1 or -1; end
+        if math.abs(sum) < 2 then
+            keys.turned[encoder] = sum;
+            return;
+        end
+        keys.turned[encoder], by = 0, ticks > 0 and 1 or -1;
+    end
+    local value = clamp(field[3] + by, 1, field[4]);
+    if value == field[3] then return; end
+    field[5](value);
+    if not keys.isTakt() then keys.last = keys.record(); end
+    keys.changed();
+end
+
+function late.virtualShown()
+    local record = keys.active();
+    return record == nil or keys.isTakt() and keys.likeTakt(record);
+end
+
+function late.taktNotes()
+    local record = keys.active();
+    return record == nil or keys.likeTakt(record);
+end
+
+function keys.changed()
+    mark("header", late.paintHeader);
+    mark("buttons", late.paintButtons);
+    mark("route", late.sendRoute);
+    mark("grid", late.paintGrid);
+    mark("encoders", late.paintEncoders);
+end
+
+function keys.shift(by)
+    local record = keys.active();
+    if record == nil or late.virtualShown() then return; end    -- MPCtakt : ses pads ne se decalent pas
+    record.octave = clamp(record.octave + by, -2, 6);
+    toast("Octave " .. record.octave);
+    keys.changed();
+end
+
+function keys.title(record)
+    local root, scale = keys.key(record);
+    if keys.isTakt() and keys.likeTakt(record) then return "MPCTAKT C-2"; end
+    local kind = ({ "", "", "", "ACC ", "ACC ", "PROG " })[record.type];
+    return kind .. keys.roots[root + 1] .. " " .. scale[1] .. " " .. record.octave;
+end
+
 -- Ecran et boutons -----------------------------------------------------------------------------
 
 local function paintHeader()
@@ -1358,7 +1669,15 @@ local function paintHeader()
         return;
     end
     if page == "pads" then
-        setText(txtHeader, mpc.engineMode.CurrentMode.value == modePadMute and "PADS: MUTES" or "PADS A-H", 16);
+        local record = keys.active();
+        setText(txtHeader, mpc.engineMode.CurrentMode.value == modePadMute and "PADS: MUTES"
+            or record ~= nil and keys.title(record) or "PADS A-H", 17);
+        -- la piste ou son nom ont pu changer : autres notes, autres couleurs
+        local state = record ~= nil and tostring(mpc.tracks.currentTrack.Name.value) or "";
+        if state ~= keys.state then
+            keys.state = state;
+            keys.changed();
+        end
     elseif page == "steps" then
         local bars = steps.key ~= nil and steps.clip().bars;
         local line = string.format("%d/%s %s-%s", steps.bar + 1, bars or "?", steps.padName(steps.first),
@@ -1370,7 +1689,7 @@ local function paintHeader()
             x + 1, x + gridColumns(), y, y + visibleRows() - 1), 16);
     end
     setText(txtInfo, mpc.tracks.currentTrack.Name.value, 21);
-    local tag = encoderMode == "mix" and "MIX" or "Q" .. (qlinkBank + 1);
+    local tag = encoderMode == "mix" and "MIX" or encoderMode:find("keys", 1, true) and "KEY" or "Q" .. (qlinkBank + 1);
     if page == "steps" then tag = steps.lane ~= nil and steps.padName(steps.lane) or "-"; end
     setText(txtTag, tag, 3);
 end
@@ -1397,7 +1716,7 @@ local function paintButtons()
     setButton(L.SEQ1_SEL, clips);
     setButton(L.SEQ2, stepping);
     setButton(L.SEQ2_SEL, stepping);
-    setButton(L.KEYBOARD, page == "pads");
+    setButton(L.KEYBOARD, page == "pads" and (encoderMode:find("keys", 1, true) and 2 or 1) or 0);
     setButton(L.ARRANGER, clips and launchView);
     setButton(L.MOD, encoderMode == "mix");
     setButton(L.SHIFT, held[B.SHIFT] == true);
@@ -1413,8 +1732,9 @@ local function paintButtons()
         setButton(L.RIGHT, steps.key == nil or steps.limit() == nil or steps.bar + 1 < steps.limit());
         return;
     end
-    setButton(L.UP, clips and truthy(aperture.CanMoveUp.value));
-    setButton(L.DOWN, clips and truthy(aperture.CanMoveDown.value));
+    local record = not late.virtualShown() and keys.active() or nil;
+    setButton(L.UP, clips and truthy(aperture.CanMoveUp.value) or record ~= nil and record.octave < 6);
+    setButton(L.DOWN, clips and truthy(aperture.CanMoveDown.value) or record ~= nil and record.octave > -2);
     setButton(L.LEFT, not clips or truthy(aperture.CanMoveLeft.value));
     setButton(L.RIGHT, not clips or aperture.OriginX.value + gridColumns() < trackCount());
 end
@@ -1480,6 +1800,12 @@ local function paintEncoder(encoder)
             name, value = mixNames[encoder + 1], mixText(encoder, track);
             bar = track[mixProperties[encoder + 1]].value * 127;
         end
+    elseif encoderMode:find("keys", 1, true) then
+        local field = keys.fields()[encoder + 1];
+        if field ~= nil then
+            name, value = field[1], field[2];
+            bar = field[5] ~= nil and (field[3] - 1) * 127 // math.max(1, field[4] - 1) or 0;
+        end
     else
         local index = qlinkIndex(encoder);
         if index < mpc.controlSurface.qlinks.GetNumQLinks() then
@@ -1527,6 +1853,7 @@ local function routeEncoders(on)
 end
 
 late.routeEncoders = routeEncoders;
+late.paintEncoders = paintEncoders;
 
 local function bindEncoders()
     unbind("encoders");
@@ -1538,7 +1865,7 @@ local function bindEncoders()
                 bind("encoders", track[mixProperties[encoder + 1]], key, fn);
                 if encoder == 0 then bind("encoders", track.VolumeDB, key, fn); end
             end
-        else
+        elseif encoderMode == "qlinks" then
             local index = qlinkIndex(encoder);
             if index < mpc.controlSurface.qlinks.GetNumQLinks() then
                 local q = mpc.controlSurface.qlinks[index];
@@ -1563,6 +1890,11 @@ end
 
 local function paintGrid()
     if page == "pads" then
+        local record = keys.active();
+        if record ~= nil and not (keys.isTakt() and keys.likeTakt(record)) then
+            keys.paint(record);
+            return;
+        end
         for column = 0, columns - 1 do
             for row = 0, 7 do paintVirtual(column, row); end
         end
@@ -1578,6 +1910,8 @@ local function paintGrid()
     end
     for row = 0, visibleRows() - 1 do paintScene(row); end
 end
+
+late.paintGrid = paintGrid;
 
 local function paintTracks()
     for column = 0, columns - 1 do paintTrack(column); end
@@ -1712,6 +2046,7 @@ end
 local function currentTrackChanged()
     tidyArms();
     if encoderMode == "mix" then bindEncoders(); end
+    if page == "pads" then keys.changed(); end
     if held[B.SHIFT] then mark("tracks", paintTracks); end
     mark("header", paintHeader);
 end
@@ -1735,6 +2070,7 @@ local function bindGlobal()
     bind("global", mpc.project.BPM, "transport", transportChanged);
     bind("global", mpc.engineMode.CurrentMode, "mode", modeChanged);
     bind("global", mpc.tracks.currentTrack.Name, "header", paintHeader);
+    bind("global", mpc.tracks.currentTrack.Type, "header", paintHeader);
     bind("global", mpc.tracks.currentTrack.Index, "currentTrack", currentTrackChanged);
     bind("global", mpc.tracks.normalTracks.Count, "window", windowChanged);
     bind("global", aperture.OriginX, "window", windowChanged);
@@ -1976,6 +2312,8 @@ local function moveWindow(direction)
     if page == "pads" then
         if direction == "LEFT" then mpc.tracks.currentTrack.Previous(); end
         if direction == "RIGHT" then mpc.tracks.currentTrack.Next(); end
+        if direction == "UP" then keys.shift(1); end
+        if direction == "DOWN" then keys.shift(-1); end
         return;
     end
     if page == "steps" then
@@ -2000,16 +2338,18 @@ local function moveWindow(direction)
 end
 
 local function sendRoute()
-    local spec = string.char(page == "pads" and 1 or page == "gen" and 2 or 0, clamp(settings.padVelocity, 1, 127));
+    local spec = string.char(page == "pads" and keys.sync() or page == "gen" and 2 or 0, clamp(settings.padVelocity, 1, 127));
     if spec ~= routeCache then
         routeCache = spec;
         send(cmdPadRoute, spec);
     end
     sendOverlay();
 end
+late.sendRoute = sendRoute;
 
 local function setPage(newPage)
     if page == newPage then return; end
+    late.closeKeys();
     if page == "steps" then steps.leave(); end
     page = newPage;
     timerRunning = false;          -- la cadence depend de la page
@@ -2026,6 +2366,7 @@ end
 local function toggleLaunchView()
     -- Depuis la page Pads : revenir a la vue Lancement
     if page == "steps" then steps.leave(); end
+    late.closeKeys();
     local fromPads = page ~= "clips";
     launchView = fromPads or not launchView;
     page = "clips";
@@ -2040,6 +2381,7 @@ local function setEncoders(mode, bank)
     encoderMode, qlinkBank = mode, bank;
     routeEncoders(true);
     bindEncoders();
+    mark("buttons", paintButtons);
     mark("header", paintHeader);
     mark("buttons", paintButtons);
 end
@@ -2065,6 +2407,10 @@ local function recordReleased()
     else
         mpc.sequencer.Overdub();
     end
+end
+
+function late.closeKeys()
+    if encoderMode:find("keys", 1, true) then setEncoders("qlinks", qlinkBank); end
 end
 
 local pressed = {
@@ -2106,8 +2452,17 @@ local pressed = {
             setPage(page == "pads" and "clips" or "pads");
             return;
         end
-        -- Shift : la fenetre Pad Perform de la MPC (gammes, accords, progressions). Un script ne peut ni
-        -- lire ni changer ces reglages, mais les pads de cette page les suivent.
+        setPage("pads");
+        local track = currentTrack();
+        if keys.record() ~= nil then
+            if encoderMode == "keys2" then late.closeKeys();
+            else setEncoders(encoderMode == "keys1" and "keys2" or "keys1", qlinkBank); end
+            return;
+        elseif track ~= nil and keys.usable then
+            toast("Piste " .. tostring(track.Type.value) .. ": pads MPC");
+            return;
+        end
+        -- Ancien firmware : la fenetre Pad Perform de la MPC, que les pads suivent
         local popup = mpc.engineMode.CurrentPopup.value;
         if popup == "Pad Perform" then
             mpc.ui.popups.CloseCurrentPopup();
@@ -2116,8 +2471,6 @@ local pressed = {
             toast("Ferme d'abord la fenetre");
             return;
         end
-        setPage("pads");
-        local track = currentTrack();
         if track ~= nil and track.Type.value == "Drum" then
             toast("Sans effet: piste Drum");
             return;
@@ -2170,6 +2523,7 @@ end
 local function sendEverything()
     padCache, buttonCache, textCache, barCache = {}, {}, {}, {};
     transportCache, routeCache, overlayCache = nil, nil, nil;
+    keys.sent = {};
     pendingPads, pendingButtons = {}, {};
     -- La configuration d'abord : elle dit a l'OXI qu'un envoi complet commence
     send(cmdAlive, string.char(protocolVersion));
@@ -2228,6 +2582,7 @@ local function resetState()
     steps.clips, steps.jobs, steps.key, steps.lane, steps.home, steps.check = {}, {}, nil, nil, nil, nil;
     padCache, buttonCache, textCache, barCache = {}, {}, {}, {};
     transportCache, routeCache, overlayCache = nil, nil, nil;
+    keys.sent = {};
     pendingPads, pendingButtons = {}, {};
 end
 
@@ -2273,11 +2628,19 @@ function oxiOneMpc.HandleMIDICC(channel, cc, value)
     if not ready or channel ~= chScript then return; end
     if cc == ccHello then
         hello(value);
+    elseif cc == keys.featuresCC then
+        local usable = value & 1 == 1;
+        if usable ~= keys.usable then
+            keys.usable = usable;
+            keys.changed();
+        end
     elseif cc < ccEncoder or cc >= ccEncoder + encoderCount then
         return;
     elseif trackEncoders[cc - ccEncoder] then
         -- Une piste par cran, sans tenir compte de l'acceleration
         try("track", value < 64 and mpc.tracks.currentTrack.Next or mpc.tracks.currentTrack.Previous);
+    elseif encoderMode:find("keys", 1, true) then
+        try("keys", keys.turn, cc - ccEncoder, value < 64 and value or value - 128);
     elseif encoderMode == "mix" then
         try("mix", turnMix, cc - ccEncoder, (value < 64 and value or value - 128) / (held[B.SHIFT] and 4 or 1));
     end
@@ -2320,6 +2683,7 @@ function oxiOneMpc.OnLoad()
     for cc = ccEncoder, ccEncoder + encoderCount - 1 do oxiOneMpc.mappings.script.AddCCToScript(ovl.ch, cc); end
     oxiOneMpc.mappings.script.AddCCToScript(ovl.ch, ovl.cc);
     oxiOneMpc.mappings.script.AddCCToScript(chScript, ccHello);
+    oxiOneMpc.mappings.script.AddCCToScript(chScript, keys.featuresCC);
     timerRunning = true;
     oxiOneMpc.timer.Start(settleMs);     -- la suite dans setUp
 end
@@ -2341,6 +2705,7 @@ function oxiOneMpc.OnUnload()
     for cc = ccEncoder, ccEncoder + encoderCount - 1 do oxiOneMpc.mappings.script.RemoveCCToScript(ovl.ch, cc); end
     oxiOneMpc.mappings.script.RemoveCCToScript(ovl.ch, ovl.cc);
     oxiOneMpc.mappings.script.RemoveCCToScript(chScript, ccHello);
+    oxiOneMpc.mappings.script.RemoveCCToScript(chScript, keys.featuresCC);
     if ready then
         if settings.showWindow then aperture.Hide(); end
         send(cmdBye);

@@ -14,11 +14,14 @@
 #define CH_DIRECT           14  /* pads mapped straight to the MPC's pads, same note numbers */
 #define CH_BUTTONS          13  /* function buttons: note = button_t, velocity 127 press, 64 auto-repeat */
 #define CH_REMOTE           12  /* page 3: pads (note = y * 16 + x) and encoders for a plugin (below) */
-/* Channels 0-11 stay free for notes the OXI ONE will generate itself. */
+#define CH_KEYS             0   /* route 3: real notes, for the track; not mapped by the script, so MPC plays them */
+/* Channels 1-11 stay free for notes the OXI ONE will generate itself. */
 
 #define CC_ENCODER          16  /* 16-19, relative: 1-63 clockwise, 127-65 anti-clockwise */
 #define CC_HELLO            119 /* heartbeat: PROTO_VERSION, plus HELLO_FRESH if everything must be sent again */
 #define HELLO_FRESH         64
+#define CC_FEATURES         118 /* before each heartbeat: what this firmware can do beyond the version, as bits */
+#define FEATURE_KEYS        1   /* CMD_KEYS and route 3 */
 #define CC_REMOTE           120 /* on CH_REMOTE: 1 about every second while page 3 is shown, 0 when it is left */
 
 /* MPC -> OXI: F0 7D 4F 58 <command> <data> F7, at most 256 bytes. */
@@ -34,7 +37,7 @@
 #define CMD_TEXT            0x05    /* <field> <ASCII...> */
 #define CMD_BAR             0x06    /* <encoder> <0-127>, 0-127 = bar; an empty name hides it */
 #define CMD_TRANSPORT       0x07    /* <playing> <record: 0 off, 1 primed, 2 on> <BPM x 10, 14 bits, high first> */
-#define CMD_PAD_ROUTE       0x08    /* <0 script, 1 direct, 2 remote> <velocity for direct> */
+#define CMD_PAD_ROUTE       0x08    /* <0 script, 1 direct, 2 remote, 3 keys> <velocity for direct and keys> */
 #define CMD_BYE             0x09    /* the script is being unloaded */
 #define CMD_OVERLAY         0x0A    /* <first note> n x <value>: which pads show the sampler's colours (below) */
 
@@ -68,6 +71,13 @@
 #define OVL_BANK_C          0x40    /* bank C's colour (format 2), else the pad's colour dimmed */
 #define OVL_BANK_E          0x50
 #define OVL_BANK_G          0x60
+
+/*
+ * Route 3, "keys": the OXI ONE is a keyboard. The script says which notes each pad plays (none to KEY_NOTES: a chord),
+ * and the pads send them on CH_KEYS. A held pad lets go of the notes it started, whatever the map says by then.
+ */
+#define CMD_KEYS            0x0F    /* n x <pad> <count> <count notes> */
+#define KEY_NOTES           6
 
 enum { MODE_SOLID, MODE_PULSE, MODE_BLINK, MODE_FAST, MODE_COUNT };
 
