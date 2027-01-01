@@ -258,13 +258,13 @@ local function build(device)
             Name = prop("cur.Name", function() return cur() and cur().Name or ""; end), Index = prop("cur.Index", function() return model.cur; end),
             Next = call("Next", function() model.cur = math.min(#model.tracks - 1, model.cur + 1); end), Previous = call("Previous", function() model.cur = math.max(0, model.cur - 1); end) }) }),
         engineMode = strict("engineMode", { CurrentMode = prop("CurrentMode", function() return model.mode; end), CurrentPopup = prop("CurrentPopup", function() return model.popup; end),
-            RequestModeChange = call("RequestModeChange", function(m) if m ~= "Save" then model.mode = m; end end) }),
+            RequestModeChange = call("RequestModeChange", function(m) if m == "Pad Perform" then model.popup = m; elseif m ~= "Save" then model.mode = m; end end) }),
         clipMatrixAperture = strict("mpc.clipMatrixAperture", {      -- the MPC's own view, 8 x 5
             OriginX = prop("screen.OriginX", function() return model.sx; end), OriginY = prop("screen.OriginY", function() return model.sy; end),
             MoveToColumn = call("screen.MoveToColumn", function(x) model.sx = math.max(0, math.min(120, x)); end),
             MoveToRow = call("screen.MoveToRow", function(y) model.sy = math.max(1, math.min(gridRows - 5, y)); end) }),
         commandManager = strict("commandManager", { Undo = call("Undo"), Redo = call("Redo") }),
-        ui = strict("ui", { ShowTUIFeedback = call("ShowTUIFeedback") }),
+        ui = strict("ui", { ShowTUIFeedback = call("ShowTUIFeedback"), popups = strict("popups", { CloseCurrentPopup = call("CloseCurrentPopup", function() model.popup = "No Popup"; end) }) }),
         clipMatrix = strict("clipMatrix", {
             StopAllClips = call("StopAllClips", function() for _, k in pairs(model.clips) do if k.state == 4 then k.state = 5; end end end),
             CreateClip = call("CreateClip", function(c, r) assert(not clipAt(c, r)); model.clips[c .. "," .. r] = { state = 2, colour = 0xFFFF0000, name = "" }; end),

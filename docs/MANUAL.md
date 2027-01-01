@@ -2,7 +2,7 @@
 
 **English** · [Français](MANUAL.fr.md) · [Back to the README](../README.md)
 
-Firmware 1.4, script 1.12. MPCoxiOne is **in development**: controls can still change. Tested on an MPC Live III only.
+Firmware 1.4, script 1.13. MPCoxiOne is **in development**: controls can still change. Tested on an MPC Live III only.
 Rows are counted from the top: row 1 is the highest, row 8 the lowest.
 
 ## Easy to confuse
@@ -23,7 +23,7 @@ Rows are counted from the top: row 1 is the highest, row 8 the lowest.
 | **2** | Steps page; again: reads the grid again | shows the script's state |
 | **3** | page of [MPCbeatGen](https://github.com/transistor2441/MPCbeatGen); again: Clips page | |
 | **4** | nothing yet ("Effets: plus tard", effects later) | |
-| **Keyboard** | Pads page; again: Clips page | |
+| **Keyboard** (Preview) | Pads page; again: Clips page | open or close the MPC's Pad Perform window |
 | **Arranger** | Launch view / Clips view | |
 | **Play** | play / stop | tap tempo |
 | **Stop** | stop; when stopped, back to the start | stop all clips |
@@ -70,6 +70,11 @@ view.
 
 The track's 128 pads: banks A to D at the bottom, E to H at the top. Shift = velocity 127. Mute opens the MPC's Pad Mute
 screen. Arrows 16 and 64 change track.
+
+**Scales, chords and progressions.** Shift + Keyboard opens the MPC's **Pad Perform** window (Chromatic, Notes, Chords,
+Chromatic Chords, Progressions, Custom). Settings are made on the MPC's screen, because a script can neither read nor
+change them. The OXI's pads should follow them; chords and progressions have not been checked yet. No effect on a Drum
+track.
 
 **MPCtakt colours** (firmware 1.3, script 1.11, MPCtakt 0.52). The [MPCtakt](https://github.com/transistor2441/MPCtakt)
 sampler sends its own colours to the OXI when its **OXI Colors** option (MIDI page) is on. On a track whose name contains

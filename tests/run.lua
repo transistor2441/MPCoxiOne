@@ -219,6 +219,16 @@ click(B.KEYBOARD); check("pads page", hw.bled(LED.KEYBOARD) and not hw.bled(LED.
 pad(0, 7); eq("bottom left is A01", M.toPads[#M.toPads][2], 0); eq("released", M.toPads[#M.toPads][1], false); eq("velocity", M.toPads[#M.toPads - 1][3], 100);
 pad(4, 7); eq("B01", M.toPads[#M.toPads][2], 16); pad(15, 0); eq("top right is H16", M.toPads[#M.toPads][2], 127); check("unassigned pad dark", dark(0, 4)); check("assigned pad lit", not dark(0, 7));
 down(B.SHIFT); hw.pad(1, 7, true); run(20); eq("Shift = full velocity", M.toPads[#M.toPads][3], 127); hw.pad(1, 7, false); up(B.SHIFT);
+do  -- Shift + Keyboard: the MPC's Pad Perform window
+    local cur, kind = model.cur, model.tracks[model.cur + 1].Type;
+    local function both() down(B.SHIFT); click(B.KEYBOARD); up(B.SHIFT); M.sync(); run(20); end
+    model.tracks[cur + 1].Type = "Plugin"; M.sync(); both(); eq("Pad Perform opens", model.popup, "Pad Perform"); eq("the pads stay", header(), "PADS A-H"); eq("says where", toastText(), "Regle sur l'ecran MPC");
+    pad(0, 7); eq("pads play under the window", M.toPads[#M.toPads][2], 0); both(); eq("and closes", model.popup, "No Popup"); eq("still the pads", header(), "PADS A-H");
+    click(B.KEYBOARD); both(); eq("from the clips too", model.popup, "Pad Perform"); eq("on the pads page", header(), "PADS A-H"); both();
+    model.popup = "Save"; M.sync(); both(); eq("another window stays", model.popup, "Save"); model.popup = "No Popup"; M.sync();
+    model.tracks[cur + 1].Type = "Drum"; M.sync(); both(); eq("not on a drum track", model.popup, "No Popup"); eq("and says so", toastText(), "Sans effet: piste Drum");
+    model.tracks[cur + 1].Type = kind; M.sync(); run(100);
+end
 click(B.MUTE); eq("pad mute screen", model.mode, "Pad Mute"); eq("shown", header(), "PADS: MUTES"); click(B.MUTE); eq("and back", model.mode, "Main Mode");
 click(B.RIGHT); eq("arrows change the track here", model.cur, 7);
 hw.pad(2, 7, true); run(20); click(B.SEQ1); hw.pad(2, 7, false); run(20); check("a pad held across pages is let go", M.toPads[#M.toPads][1] == false and M.toPads[#M.toPads][2] == 2);

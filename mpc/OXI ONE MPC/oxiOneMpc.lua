@@ -30,7 +30,7 @@ local settings = {
 ----------------------------------------- CONSTANTS -------------------------------------------
 
 local deviceName = "oxiOneMpc";    -- nom du fichier, aussi l'identifiant des listeners
-local scriptRevision = "1.12";
+local scriptRevision = "1.13";
 local portIndex = 0;               -- seule ligne output= du .ini
 
 -- Protocole : garder identique a proto.h
@@ -2101,7 +2101,30 @@ local pressed = {
     end,
     [B.SEQ3] = function() setPage(page == "gen" and "clips" or "gen"); end,
     [B.SEQ4] = function() toast("Effets: plus tard"); end,
-    [B.KEYBOARD] = function() setPage(page == "pads" and "clips" or "pads"); end,
+    [B.KEYBOARD] = function()
+        if not held[B.SHIFT] then
+            setPage(page == "pads" and "clips" or "pads");
+            return;
+        end
+        -- Shift : la fenetre Pad Perform de la MPC (gammes, accords, progressions). Un script ne peut ni
+        -- lire ni changer ces reglages, mais les pads de cette page les suivent.
+        local popup = mpc.engineMode.CurrentPopup.value;
+        if popup == "Pad Perform" then
+            mpc.ui.popups.CloseCurrentPopup();
+            return;
+        elseif popup ~= noPopup then
+            toast("Ferme d'abord la fenetre");
+            return;
+        end
+        setPage("pads");
+        local track = currentTrack();
+        if track ~= nil and track.Type.value == "Drum" then
+            toast("Sans effet: piste Drum");
+            return;
+        end
+        mpc.engineMode.RequestModeChange("Pad Perform");
+        toast("Regle sur l'ecran MPC");
+    end,
     [B.ARRANGER] = toggleLaunchView,
     [B.MOD] = function() setEncoders(encoderMode == "mix" and "qlinks" or "mix", qlinkBank); end,
     [B.ENC1] = function() setEncoders("qlinks", 0); end,
